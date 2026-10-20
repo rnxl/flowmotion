@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Flowmotion 3D browser checks</title>
+<style>body{margin:24px;background:#101014;color:#eee;font:15px system-ui}button,a{padding:10px 14px;margin:8px;background:#ddd;color:#111;border:0;border-radius:6px}pre{white-space:pre-wrap}canvas,video{width:270px;height:480px;object-fit:contain}section{display:flex;flex-wrap:wrap;gap:12px}</style></head>
+<body><h1>3D motion and MP4</h1><p>Embedded GLB and VRM loading, real world-landmark tracking, fixed proportions, reversible scrubbing, camera views, cancellation and a decoded H.264 export.</p>
+<button id="run">Run 3D checks</button><pre id="log">Ready</pre><section><canvas id="stage"></canvas><video id="reference" muted playsinline></video><video id="output" controls playsinline></video><canvas id="decoded" width="270" height="480"></canvas></section><a id="download" hidden>Download 3D test export</a>
+<script type="module">
+import {loadAvatar,createAvatarStage,THREE} from '../avatar-renderer.js';
+import {createAvatarMotion} from '../avatar-motion.js';
+import {createMotionEngine} from '../engine.js';
+import {encodeCanvasMp4,seekVideoFrame} from '../mp4-export.js';
+const $=s=>document.querySelector(s),log=$('#log'),reference=$('#reference'),output=$('#output');
+const assert=(v,m)=>{if(!v)throw new Error(m);};
+const progress=p=>{log.textContent=`${p.phase}: ${p.message||Math.round(p.progress*100)+'%'}`;};
+async function file(path){const response=await fetch(new URL(path,import.meta.url));if(!response.ok)throw new Error(path+' '+response.status);return new File([await response.blob()],path.split('/').at(-1));}
+function pixels(source){const c=document.createElement('canvas');c.width=64;c.height=96;const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(source,0,0,64,96);return ctx.getImageData(0,0,64,96).data;}
+const difference=(a,b)=>a.reduce((sum,value,i)=>sum+(i%4===3?0:Math.abs(value-b[i])),0)/(a.length/4*3);
+async function presentedFrame(video,time){
+  let timer,callback;
+  const presented=new Promise((resolve,reject)=>{
+    const inspect=(_now,frame)=>{if(Math.abs(frame.mediaTime-time)<1/24+.001)resolve();else callback=video.requestVideoFrameCallback(inspect);};
+    callback=video.requestVideoFrameCallback(inspect);timer=setTimeout(()=>reject(new Error('Decoded frame was not presented')),10000);
+  });
+  try{await Promise.all([presented,seekVideoFrame(video,time)]);}finally{clearTimeout(timer);video.cancelVideoFrameCallback(callback);}
+}
+let previousOutput;
+$('#run').onclick=async()=>{
+  const engine=createMotionEngine({onProgress:progress});let stage,avatar,vrm,mtoon,clipUrl;const report={};
+  $('#run').disabled=true;
+  try{
+    const freshCanvas=document.createElement('canvas');freshCanvas.id='stage';$('#stage').replaceWith(freshCanvas);
+    if(previousOutput)URL.revokeObjectURL(previousOutput);$('#download').hidden=true;
+    avatar=await loadAvatar(await file('./fixtures/avatar-humanoid.glb'));
+    vrm=await loadAvatar(await file('./fixtures/avatar-humanoid.vrm'));
+    assert(vrm.vrm,'VRM extension was not loaded');
+    report.glbBones=Object.keys(avatar.bones).length;report.vrmBones=Object.keys(vrm.bones).length;
+    stage=createAvatarStage($('#stage'),{width:270,height:480});stage.setAvatar(avatar);
+    stage.setView('front');const front=pixels(stage.canvas);stage.setView('side');const side=pixels(stage.canvas);stage.setView('back');const back=pixels(stage.canvas);
+    report.frontSideDifference=difference(front,side);report.frontBackDifference=difference(front,back);
+    assert(report.frontSideDifference>1&&report.frontBackDifference>.2,'Views do not show distinct surfaces');stage.setView('front');
+    clipUrl=URL.createObjectURL(await file('./pose_squats.mp4'));reference.src=clipUrl;
+    const started=performance.now(),track=await engine.traceVideo(reference,{duration:3,fps:12});report.trackingMs=Math.round(performance.now()-started);
+    assert(track.frames.length>=30&&track.frames.every(f=>f.worldLandmarks?.length===33),'3D landmarks missing from real tracking');
+    report.trackedFrames=track.frames.length;report.tracking=track.quality;
+    const begin=performance.now(),motion=createAvatarMotion(avatar,track);report.motionPrepareMs=+(performance.now()-begin).toFixed(2);
+    const rest=Object.fromEntries(Object.entries(avatar.bones).map(([name,bone])=>[name,{position:bone.position.clone(),scale:bone.scale.clone()}]));
+    const snapshot=()=>Object.values(avatar.bones).flatMap(b=>b.quaternion.toArray());
+    motion.apply(1.25);const first=snapshot();motion.apply(2.5);motion.apply(0);motion.apply(1.25);const second=snapshot();
+    assert(first.every((v,i)=>Math.abs(v-second[i])<1e-9),'Scrubbing depends on playback history');
+    for(let t=0;t<3;t+=.1){motion.apply(t);for(const[name,b]of Object.entries(avatar.bones)){assert(b.scale.distanceTo(rest[name].scale)<1e-8,name+' scale changed');if(name!=='hips')assert(b.position.distanceTo(rest[name].position)<1e-8,name+' bone length changed');}}
+    const vrmMotion=createAvatarMotion(vrm,track);stage.setAvatar(vrm);vrmMotion.apply(1.5);stage.render();assert(new Set(pixels(stage.canvas)).size>20,'VRM render was blank');stage.setAvatar(avatar);
+    mtoon=await loadAvatar(await file('./fixtures/avatar-humanoid-mtoon.vrm'));
+    const toonMotion=createAvatarMotion(mtoon,track);stage.setAvatar(mtoon);toonMotion.apply(1.5);stage.render();
+    assert(new Set(pixels(stage.canvas)).size>20,'MToon VRM render was blank');report.mtoonRendered=true;stage.setAvatar(avatar);
+    motion.apply(0);stage.render();const initial=pixels(stage.canvas);motion.apply(2);stage.render();report.motionPixelDifference=difference(initial,pixels(stage.canvas));assert(report.motionPixelDifference>.2,'Tracked animation did not change the rendered mesh');
+    const renderFrame=async time=>{motion.apply(time);stage.render();};
+    const controller=new AbortController();let cancelled=false;
+    try{await encodeCanvasMp4({canvas:stage.canvas,duration:1,fps:24,signal:controller.signal,renderFrame:async(t,i)=>{await renderFrame(t);if(i===2)controller.abort();}});}catch(e){cancelled=e.name==='AbortError';}
+    assert(cancelled,'3D export did not cancel');report.cancelledAndRestarted=true;
+    const result=await encodeCanvasMp4({canvas:stage.canvas,duration:3,fps:24,renderFrame,onProgress:(fraction,message)=>progress({phase:'exporting',progress:fraction,message})});
+    const bytes=new Uint8Array(await result.blob.arrayBuffer()),ascii=new TextDecoder('latin1').decode(bytes);
+    assert(result.blob.type==='video/mp4'&&ascii.slice(4,8)==='ftyp'&&ascii.includes('moov')&&ascii.includes('avc1'),'Not H.264 MP4');
+    const ready=new Promise((resolve,reject)=>{output.onloadedmetadata=resolve;output.onerror=()=>reject(new Error('Cannot decode exported MP4'));});previousOutput=URL.createObjectURL(result.blob);output.src=previousOutput;await ready;
+    assert(Math.abs(output.duration-3)<.05&&output.videoWidth===270&&output.videoHeight===480,'Decoded export has wrong dimensions/duration');
+    await presentedFrame(output,.5);const decodedEarly=pixels(output);await presentedFrame(output,2);const decodedLate=pixels(output);report.decodedMotionDifference=difference(decodedEarly,decodedLate);
+    assert(report.decodedMotionDifference>.2,'Exported animation frames do not change');$('#decoded').getContext('2d').drawImage(output,0,0,270,480);
+    $('#download').href=previousOutput;$('#download').download='flowmotion-3d-qa.mp4';$('#download').hidden=false;
+    motion.apply(2);stage.render();
+    report.passed=true;report.outputBytes=result.blob.size;report.frameCount=result.frameCount;report.codec=result.codec;report.duration=output.duration;report.solver=motion.diagnostics;
+    log.textContent=JSON.stringify(report,null,2);
+  }catch(e){log.textContent='ERROR '+e.stack+'\n'+JSON.stringify(report,null,2);}
+  finally{
+    engine.close();if(clipUrl)URL.revokeObjectURL(clipUrl);
+    if(stage){const still=document.createElement('canvas');still.id='stage';still.width=stage.canvas.width;still.height=stage.canvas.height;still.getContext('2d').drawImage(stage.canvas,0,0);stage.canvas.replaceWith(still);stage.dispose();}
+    avatar?.dispose();vrm?.dispose();mtoon?.dispose();$('#run').disabled=false;
+  }
+};
+</script></body></html>
