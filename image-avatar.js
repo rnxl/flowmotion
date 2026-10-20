@@ -4,10 +4,11 @@ import { buildAvatarAtlas } from './image-avatar-texture.js';
 
 const check = signal => { if (signal?.aborted) throw new DOMException('Character creation cancelled.', 'AbortError'); };
 
-/** Fit a textured volumetric humanoid to a detected image, entirely locally.
- * Hidden surfaces are explicit color/shape estimates, not neural reconstructions. */
-export async function createImageAvatar(image, { rig, name = 'Image character', signal, onProgress } = {}) {
+/** Fit and skin a humanoid locally; optionally complete its hidden texture with
+ * a learned inpainting model. Geometry remains a silhouette-based estimate. */
+export async function createImageAvatar(image, { rig, name = 'Image character', hiddenTexture = 'simple', signal, onProgress } = {}) {
   check(signal);
+  if (!['simple','neural'].includes(hiddenTexture)) throw new Error('Unknown hidden texture method.');
   const width = image?.naturalWidth || image?.width, height = image?.naturalHeight || image?.height;
   if (![width,height].every(n => Number.isFinite(n) && n > 0) || width * height > 40_000_000) throw new Error('Choose a character image with at most 40 megapixels.');
   const report = (progress,message) => onProgress?.({ phase:'building',progress,message });
@@ -22,13 +23,17 @@ export async function createImageAvatar(image, { rig, name = 'Image character', 
     if (!context) throw new Error('This browser could not read the character image.');
     context.drawImage(image,0,0,source.width,source.height);
     report(.3,'Preserving the visible face and clothing…');
-    const painted = await buildAvatarAtlas({pixels:context.getImageData(0,0,source.width,source.height).data,width:source.width,height:source.height,
+    let painted = await buildAvatarAtlas({pixels:context.getImageData(0,0,source.width,source.height).data,width:source.width,height:source.height,
       mask:rig.mask,regions:built.regions,signal,onProgress:progress=>report(.3 + progress * .5,'Estimating colors for the sides and back…')});
+    if (hiddenTexture === 'neural') {
+      const {generateHiddenTexture} = await import('./image-avatar-neural-texture.js');
+      painted = await generateHiddenTexture(painted,built.regions,{signal,onProgress});
+    }
     const atlas = document.createElement('canvas');atlas.width = painted.width;atlas.height = painted.height;
     const atlasContext = atlas.getContext('2d');
     if (!atlasContext) throw new Error('This browser could not create the character texture.');
     const imageData = atlasContext.createImageData(painted.width,painted.height);imageData.data.set(painted.pixels);atlasContext.putImageData(imageData,0,0);
-    texture = new THREE.CanvasTexture(atlas);texture.colorSpace = THREE.SRGBColorSpace;texture.name = 'Photo and estimated hidden colors';
+    texture = new THREE.CanvasTexture(atlas);texture.colorSpace = THREE.SRGBColorSpace;texture.name = hiddenTexture === 'neural' ? 'Photo and locally generated hidden texture' : 'Photo and estimated hidden colors';
     texture.anisotropy = 2;
     const material = new THREE.MeshStandardMaterial({name:'Character surface',map:texture,roughness:1,metalness:0});
     const previousMaterials = new Set();
@@ -37,8 +42,8 @@ export async function createImageAvatar(image, { rig, name = 'Image character', 
     check(signal);report(.9,'Attaching the skeleton and skin weights…');
     avatar = prepareAvatar({scene:built.scene,userData:{}},name.replace(/\.[^.]+$/,''));
     avatar.diagnostics = {...built.diagnostics,method:'pose-and-silhouette volume fitting',textureWidth:painted.width,textureHeight:painted.height,
-      hiddenSurfaces:'estimated shape and sampled colors',regionColors:painted.regionColors};
-    avatar.root.userData.generation = {method:'pose-and-silhouette volume fitting',hiddenSurfaces:'estimated shape and sampled colors'};
+      hiddenTexture,hiddenSurfaces:hiddenTexture === 'neural' ? 'estimated shape and LaMa neural texture completion' : 'estimated shape and sampled colors',regionColors:painted.regionColors,neuralModel:painted.neuralModel};
+    avatar.root.userData.generation = {method:'pose-and-silhouette volume fitting',hiddenTexture,hiddenSurfaces:avatar.diagnostics.hiddenSurfaces,neuralModel:painted.neuralModel};
     check(signal);report(1,'3D character ready. Review the estimated sides and back.');
     return avatar;
   } catch(error) {

@@ -20,6 +20,51 @@ const error = message => Object.assign(new Error(message), { code: 'IMAGE_AVATAR
 function check(signal) { if (signal?.aborted) throw new DOMException('Character building was cancelled.', 'AbortError'); }
 function segmentDistance(p, a, b) { const v = sub(b, a); return distance(p, mix(a, b, clamp(dot(sub(p, a), v) / Math.max(dot(v, v), 1e-8)))); }
 
+function sourceRowAt(rows, v) {
+  if (v <= rows[0].v) return rows[0];
+  if (v >= rows.at(-1).v) return rows.at(-1);
+  const index = rows.findIndex(row => row.v >= v), a = rows[index - 1], b = rows[index];
+  const t = (v - a.v) / (b.v - a.v);
+  return { v, center: mix(a.center, b.center, t), negativeEdge: mix(a.negativeEdge, b.negativeEdge, t), positiveEdge: mix(a.positiveEdge, b.positiveEdge, t) };
+}
+
+/**
+ * Corresponding photo position for a hidden tile's content coordinates.
+ * u=0/1 meet the negative/positive silhouette edges; v increases down the
+ * tile (top to bottom for the trunk/head, proximal to distal for limbs).
+ * Input/output coordinates are normalized, with image y increasing downward.
+ * This is a geometric projection, not an instruction to copy the front into
+ * the back. Inpainting should retain only narrow side context. Head regions
+ * explicitly require crown-only context except for their outermost seams.
+ */
+export function sampleImageAvatarRegionSource(region, u, v) {
+  const rows = (region?.hiddenSurface || region?.texture)?.sourceRows;
+  if (!rows?.length || !Number.isFinite(u) || !Number.isFinite(v)) throw new TypeError('A texture region and finite normalized coordinates are required.');
+  const row = sourceRowAt(rows, clamp(v)), across = (1 - Math.cos(Math.PI * clamp(u))) / 2;
+  return mix(row.negativeEdge, row.positiveEdge, across);
+}
+
+/** Face-safe, oriented crown context. Unlike an image-axis bounding box,
+ * bilinear interpolation of these four points stays inside their convex hull. */
+export function sampleImageAvatarCrownSource(region, u, v) {
+  const patch = (region?.hiddenSurface || region?.texture)?.crownPatch;
+  if (!patch || !Number.isFinite(u) || !Number.isFinite(v)) throw new TypeError('A crown texture patch and finite normalized coordinates are required.');
+  return mix(mix(patch.topLeft, patch.topRight, clamp(u)), mix(patch.bottomLeft, patch.bottomRight, clamp(u)), clamp(v));
+}
+
+function convexHull(points) {
+  const sorted = points.slice().sort((a, b) => a.x - b.x || a.y - b.y), cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const half = list => {
+    const result = [];
+    for (const p of list) {
+      while (result.length >= 2 && cross(result.at(-2), result.at(-1), p) <= 1e-8) result.pop();
+      result.push(p);
+    }
+    return result;
+  };
+  return [...half(sorted).slice(0, -1), ...half(sorted.slice().reverse()).slice(0, -1)];
+}
+
 export function buildImageAvatarGeometry({ landmarks, mask, width, height, signal } = {}) {
   check(signal);
   if (![width, height].every(n => Number.isFinite(n) && n > 0) || !Array.isArray(landmarks) || landmarks.length !== 33) throw error('Detect a clear, full-body person before building a 3D character.');
@@ -59,8 +104,11 @@ export function buildImageAvatarGeometry({ landmarks, mask, width, height, signa
 
   const regions = IMAGE_AVATAR_REGIONS.map((name, tileIndex) => ({ name, tileIndex, samples: [] }));
   const regionByName = Object.fromEntries(regions.map(region => [region.name, region]));
+  const crownLimit = Math.min(...[2, 5].map(index => dot(sub(points[index], head.center), head.down))) - head.headHeight * .05;
   function samples(name, values) {
-    regionByName[name].samples = values.filter(p => sample(p.x, p.y) >= .55).map(p => ({ x: clamp(p.x / W), y: clamp(p.y / H) }));
+    regionByName[name].samples = values.filter(p => sample(p.x, p.y) >= .55
+      && (name !== 'head' || dot(sub(p, head.center), head.down) < crownLimit))
+      .map(p => ({ x: clamp(p.x / W), y: clamp(p.y / H) }));
   }
   // The back of the head must never repeat eyes or mouth. Use only the upper
   // crown and hair-side areas, above the detected eyes.
@@ -106,7 +154,70 @@ export function buildImageAvatarGeometry({ landmarks, mask, width, height, signa
   }
   const boneIndex = Object.fromEntries(bones.map((b, i) => [b.name, i]));
   const attributes = { position: [], normal: [], uv: [], skinIndex: [], skinWeight: [] }, indices = [], surfaceRanges = [];
-  const hiddenUV = name => { const tile = regionByName[name].tileIndex, rows = Math.ceil(regions.length / 4); return [.5 + (tile % 4 + .5) / 8, 1 - (Math.floor(tile / 4) + .5) / rows]; };
+  const primaryProfiles = {}, tileColumns = 4, tileRows = Math.ceil(regions.length / tileColumns), tilePadding = .04, capBand = .12;
+  const normalized = p => ({ x: clamp(p.x / W), y: clamp(p.y / H) });
+  function hiddenUV(name, u, v) {
+    const rect = regionByName[name].hiddenSurface.uvRect;
+    return [rect.minU + clamp(u) * (rect.maxU - rect.minU), rect.maxV - clamp(v) * (rect.maxV - rect.minV)];
+  }
+  function textureProfile(name, a, b, rows, across) {
+    const region = regionByName[name], column = region.tileIndex % tileColumns, rowIndex = Math.floor(region.tileIndex / tileColumns);
+    const reverse = name === 'head' || name === 'neck' || name === 'torso';
+    const sourceRows = rows.map(row => ({
+      v: reverse ? 1 - row.t : row.t, center: normalized(row.center),
+      negativeEdge: normalized(add(row.center, mul(across, row.low))),
+      positiveEdge: normalized(add(row.center, mul(across, row.high))),
+    })).sort((a, b) => a.v - b.v);
+    const mapping = {
+      layout: 'rear-semicircle-v1', columns: tileColumns, rows: tileRows, padding: tilePadding, capBand,
+      uvRect: {
+        minU: .5 + (column + tilePadding) / (tileColumns * 2), maxU: .5 + (column + 1 - tilePadding) / (tileColumns * 2),
+        minV: 1 - (rowIndex + 1 - tilePadding) / tileRows, maxV: 1 - (rowIndex + tilePadding) / tileRows,
+      },
+      orientation: { u: 'negative-to-positive-across', v: reverse ? 'top-to-bottom' : 'proximal-to-distal' },
+      context: name === 'head' ? 'crown-only' : 'silhouette-edges',
+      ...(name === 'head' ? { faceSafeEdgeFraction: .04 } : {}),
+      sourceRows,
+    };
+    // Both names describe the same metadata; texture is retained for consumers
+    // that prepare atlas pixels independently of the volume construction.
+    region.hiddenSurface = region.texture = mapping;
+    primaryProfiles[name] = { a, b, reverse };
+  }
+  function crownTexturePatch(rows, across) {
+    // Add verified interior points from the observed crown to the small color
+    // sample set. Every candidate lies above both eyes in the head's own axes.
+    const candidates = rows.flatMap(row => [-.7, -.35, 0, .35, .7].map(side =>
+      add(row.center, mul(across, (row.low + row.high) / 2 + side * (row.high - row.low) / 2))))
+      .filter(p => sample(p.x, p.y) >= .55 && dot(sub(p, head.center), head.down) < crownLimit);
+    candidates.push(...regionByName.head.samples.map(p => ({ x: p.x * W, y: p.y * H })));
+    const hull = convexHull(candidates.map(p => ({ x: dot(sub(p, head.center), head.across), y: dot(sub(p, head.center), head.down) })));
+    if (hull.length < 3) throw error('The upper head or hair needs a clear area above both eyes. Use a photo with a complete crown.');
+    const ys = hull.map(p => p.y), low = Math.min(...ys), span = Math.max(...ys) - low;
+    const edgesAt = y => {
+      const xs = [];
+      for (let i = 0; i < hull.length; i++) {
+        const a = hull[i], b = hull[(i + 1) % hull.length];
+        if (Math.abs(a.y - b.y) < 1e-8 || y < Math.min(a.y, b.y) || y > Math.max(a.y, b.y)) continue;
+        xs.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
+      }
+      const left = Math.min(...xs), right = Math.max(...xs), inset = (right - left) * .1;
+      if (xs.length < 2 || right - left < .1 || span < .1) throw error('The upper head or hair needs a clear area above both eyes. Use a photo with a complete crown.');
+      return [left + inset, right - inset].map(x => normalized(add(head.center, add(mul(head.across, x), mul(head.down, y)))));
+    };
+    const [topLeft, topRight] = edgesAt(low + span * .15), [bottomLeft, bottomRight] = edgesAt(low + span * .85);
+    regionByName.head.hiddenSurface.crownPatch = { topLeft, topRight, bottomLeft, bottomRight };
+  }
+  function projectToRegion(name, p) {
+    const { a, b, reverse } = primaryProfiles[name], axis = sub(b, a);
+    const t = clamp(dot(sub(p, a), axis) / Math.max(dot(axis, axis), 1e-8)), v = reverse ? 1 - t : t;
+    const row = sourceRowAt(regionByName[name].hiddenSurface.sourceRows, v);
+    // Work in pixels so a non-square source cannot skew the lateral distance.
+    const negative = { x: row.negativeEdge.x * W, y: row.negativeEdge.y * H };
+    const across = { x: (row.positiveEdge.x - row.negativeEdge.x) * W, y: (row.positiveEdge.y - row.negativeEdge.y) * H };
+    const fraction = clamp(dot(sub(p, negative), across) / Math.max(dot(across, across), 1e-8));
+    return { u: Math.acos(1 - 2 * fraction) / Math.PI, v };
+  }
   const weights = entries => {
     const list = entries.filter(([, w]) => w > 0).slice(0, 4), sum = list.reduce((a, [, w]) => a + w, 0);
     return [list.map(([name]) => boneIndex[name]), list.map(([, w]) => w / sum)];
@@ -178,6 +289,8 @@ export function buildImageAvatarGeometry({ landmarks, mask, width, height, signa
   }
   function loft(name, a, b, { count = 14, limit = shoulderWidth * .3, depth = .8, influence, part, outline, joint } = {}) {
     const { rows, axis, across } = profile(a, b, count, limit, part, outline), half = 16;
+    if (!joint) textureProfile(name, a, b, rows, across);
+    const textureV = t => primaryProfiles[name].reverse ? 1 - t : t;
     const firstTriangle = indices.length, firstVertex = attributes.position.length / 3;
     function ringPoint(row, theta) {
       const offset = (row.low + row.high) / 2, radius = Math.max(.5, (row.high - row.low) / 2);
@@ -198,7 +311,12 @@ export function buildImageAvatarGeometry({ landmarks, mask, width, height, signa
         const row = rows[i];
         for (let j = 0; j <= half; j++) {
           const theta = (front ? 0 : Math.PI) + j / half * Math.PI, p = ringPoint(row, theta);
-          const uv = front ? [clamp(p.x / W) * .5, 1 - clamp(p.y / H)] : hiddenUV(name);
+          // Joint bridges reuse the adjacent limb's proximal texture area.
+          // Their small bisector-aligned profile must not stretch an entire
+          // forearm or shin pattern across the elbow/knee.
+          const projected = !front && joint ? projectToRegion(name, p) : null;
+          const uv = front ? [clamp(p.x / W) * .5, 1 - clamp(p.y / H)]
+            : hiddenUV(name, projected?.u ?? j / half, projected?.v ?? textureV(row.t));
           vertex(p, uv, influence(row.t));
         }
       }
@@ -211,15 +329,26 @@ export function buildImageAvatarGeometry({ landmarks, mask, width, height, signa
     // adjoining volumes at shoulders/elbows/knees and retain finite normals.
     for (const end of [0, rows.length - 1]) {
       const row = rows[end], offset = (row.low + row.high) / 2, radius = Math.max(.5, (row.high - row.low) / 2), center = add(row.center, mul(across, offset));
-      const c = vertex(center, hiddenUV(name), influence(row.t)), ring = [];
+      // A small disk in the tile's endpoint band retains spatial color detail
+      // on the crown, fingertips and soles without sampling a neighboring tile.
+      const capV = joint ? clamp(projectToRegion(name, center).v, capBand / 2, 1 - capBand / 2)
+        : textureV(row.t) === 0 ? capBand / 2 : 1 - capBand / 2;
+      const c = vertex(center, hiddenUV(name, .5, capV), influence(row.t)), ring = [];
       for (let j = 0; j < half * 2; j++) {
         const theta = j / (half * 2) * Math.PI * 2;
-        ring.push(vertex(ringPoint(row, theta), hiddenUV(name), influence(row.t)));
+        ring.push(vertex(ringPoint(row, theta), hiddenUV(name, .5 + .5 * Math.cos(theta), capV + capBand / 2 * Math.sin(theta)), influence(row.t)));
       }
       for (let j = 0; j < ring.length; j++) { const next = ring[(j + 1) % ring.length]; if (end === 0) indices.push(c, ring[j], next); else indices.push(c, next, ring[j]); }
     }
     surfaceRanges.push({ name, firstVertex, vertexCount: attributes.position.length / 3 - firstVertex, firstIndex: firstTriangle, indexCount: indices.length - firstTriangle, ...(joint ? { joint } : {}) });
-    if (!regionByName[name].samples.length) samples(name, rows.filter((_, i) => i % 3 === 1).map(row => row.center));
+    if (!regionByName[name].samples.length) {
+      const candidates = name === 'head'
+        ? rows.flatMap(row => [-.4, 0, .4].map(side => add(row.center, mul(across, (row.low + row.high) / 2 + side * (row.high - row.low) / 2))))
+        : rows.filter((_, i) => i % 3 === 1).map(row => row.center);
+      samples(name, candidates);
+      if (name === 'head' && !regionByName[name].samples.length) throw error('The upper head or hair is missing from the person mask. Use a photo with a clear crown above both eyes.');
+    }
+    if (name === 'head') crownTexturePatch(rows, across);
     return { rows, axis, across };
   }
   const two = (a, b, t) => weights([[a, 1 - t], [b, t]]);
@@ -290,7 +419,7 @@ export function buildImageAvatarGeometry({ landmarks, mask, width, height, signa
     }
   }
   geometry.computeBoundingBox(); geometry.computeBoundingSphere();
-  geometry.userData = { sourceProjection: 'front-left-half', regions: surfaceRanges, estimatedDepth: true };
+  geometry.userData = { sourceProjection: 'front-left-half', hiddenSurfaceProjection: 'rear-semicircle-v1', regions: surfaceRanges, estimatedDepth: true };
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: .8, metalness: 0 });
   const mesh = new SkinnedMesh(geometry, material); mesh.name = 'ImageAvatarSurface'; mesh.frustumCulled = false;
   scene.add(mesh); scene.updateMatrixWorld(true); mesh.bind(new Skeleton(bones));

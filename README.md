@@ -12,7 +12,7 @@ Keep `vendor/` alongside the application files. It contains the pose model, brow
 
 1. Choose **3D character**, then **Image**, to create a rigged character from a full-body photo. Use one person facing the camera, with their head, hands and feet visible and limbs separated. PNG, JPEG and WebP are accepted. **Existing model** still loads rigged GLB/VRM files; the outer **Image** mode keeps the original 2D animation workflow.
 2. Add a video with one person clearly visible. MP4, MOV, MKV, AVI, WebM, HEVC/H.265, MPEG and other common formats are accepted, up to 100 MB.
-3. In 3D mode, review the front, side and back views. You can download the generated character as a reusable rigged GLB. For 2D images, review uncertain joints in **Adjust joints**.
+3. **Generate sides and back** uses a local AI inpainting model to complete hidden textures. Its first use downloads about 230 MB of model/runtime files; downloads are cached when browser storage allows. Uncheck it before uploading or rebuilding for the lightweight sampled-color version. In 3D mode, review the front, side and back views. You can download the generated character as a reusable rigged GLB. For 2D images, review uncertain joints in **Adjust joints**.
 4. Choose the duration, resolution and background, then select **Animate**.
 5. Keep the tab visible during export, then download the video.
 
@@ -28,17 +28,19 @@ The converter is downloaded only when needed (about 32 MB of WASM). Conversion u
 
 Pose inference runs in a background worker where supported. Image segmentation uses the CPU for dependable mask readback; video tracking uses the GPU when available, with a CPU fallback. Tracking frames are sized for analysis instead of sending full-resolution video frames through the model. The Full pose model remains in use.
 
+Local browser validation of this version measured LaMa at 6.9 seconds for its first WebGPU inference and 4.3 seconds for a second inference in the same session. The complete photo-to-character build, including model initialization, took about 30 seconds; CPU-only inference took 24–33 seconds. These are observations from the development machine, not device-independent targets. The real-browser checks also verified generated-texture GLB reload, motion, and decoded H.264 MP4 output.
+
 Completed tracks are reused for matching clips and settings. Changing the source invalidates the cache. Exports reuse prepared character geometry and bound intermediate image buffers to reduce repeated work and memory usage.
 
 ## Animation
 
 ### 3D characters
 
-Image generation uses the detected pose and foreground silhouette to fit rounded, closed body volumes, then attaches a humanoid skeleton and skin weights. The visible face and clothing are projected from the photo. A tapered neck connects the head and torso. Depth is estimated from local body width; unseen surfaces use sampled clothing, skin and hair colors. The result is a real textured, skinned mesh that can turn, animate and export as GLB, without requiring a separate model file.
+Image generation uses the detected pose and foreground silhouette to fit rounded, closed body volumes, then attaches a humanoid skeleton and skin weights. The visible face and clothing are projected from the photo. A tapered neck connects the head and torso. Depth is estimated from local body width. With **Generate sides and back** enabled, LaMa completes missing texture areas from observed clothing, skin and crown/hair context. Spatial UV charts wrap that generated detail around the rear and sides, with protected observed boundaries. The source face and front clothing remain unchanged. The result is a real textured, skinned mesh that can turn, animate and export as GLB, without requiring a separate model file.
 
-This is lightweight geometric reconstruction, not a neural model that invents detailed unseen views. Side and back shapes, hair, hands and clothing volume are approximations. Loose clothes, crossed limbs, profiles, unusual anatomy and cropped bodies can produce poor fits. Images without a reliable full-body pose or foreground mask are rejected. Review the generated character before animating it; an authored GLB/VRM remains the best option for detailed geometry.
+Geometry still uses lightweight geometric reconstruction. LaMa is a learned image-inpainting model, not a camera-conditioned multi-view or anatomical reconstruction model: it synthesizes plausible texture, and cannot know the true unseen outfit, hairstyle, silhouette or anatomy. Side and back shapes, hair, hands and clothing volume are approximations. Loose clothes, crossed limbs, profiles, unusual anatomy and cropped bodies can produce poor fits. Images without a reliable full-body pose or foreground mask are rejected. Review the generated character before animating it; an authored GLB/VRM remains the best option for detailed geometry.
 
-Generation reuses the bundled pose model, bounds the texture to 2048 × 1024 pixels or less, and runs entirely in the browser. It does not download a large reconstruction model or send the image to a server. GLB export saves the character in its source rest pose and restores the current preview afterward; imported VRM materials are converted to portable standard materials when exported as GLB.
+Generation reuses the bundled pose model, bounds the final texture to 2048 × 1024 pixels or less, and runs entirely in the browser. Neural completion packs the rear charts into one 512 × 512 inference. The optional 208 MB LaMa model and pinned ONNX Runtime assets load on demand; the photo is never sent to a server. Inference runs in a dedicated worker, preferring WebGPU with a slower WASM fallback. Cancel stops that worker. Download, GPU or inference failures keep the previous character and do not silently switch to sampled colors. The model session is released after generation so animation does not retain its working memory. GLB export saves the character in its source rest pose and restores the current preview afterward; imported VRM materials are converted to portable standard materials when exported as GLB.
 
 The 3D mode loads an actual skinned mesh with its skeleton, materials and textures. VRM humanoid metadata and common humanoid GLB bone names are mapped to the motion solver. Export an embedded, uncompressed binary GLB/VRM with its textures included; external file references are rejected. Non-humanoid meshes and incomplete skeletons return an explanation instead of being treated as a flat image.
 
@@ -54,7 +56,7 @@ The head and neck are fitted once from the source face landmarks and foreground 
 
 ## Limits
 
-The outer Image mode moves sections of the original image. It cannot draw unseen body parts or change facial expressions. Large turns, overlapping limbs and fast movement can cause stretching or visible seams. The 3D mode has complete surfaces for turns, but characters generated from photos have estimated depth and hidden colors rather than recovered detail.
+The outer Image mode moves sections of the original image. It cannot draw unseen body parts or change facial expressions. Large turns, overlapping limbs and fast movement can cause stretching or visible seams. The 3D mode has complete surfaces for turns, but characters generated from photos still have estimated depth. Neural hidden texture is inferred detail, not recovered evidence. Small charts, complex prints, long hair, transparent garments and large unseen areas can blur or produce incorrect patterns; review the side and back views before exporting.
 
 The **Reference video** background keeps the original video, including its person, visible behind the character.
 
@@ -66,11 +68,11 @@ MP4 files are written with [Mediabunny](https://github.com/Vanilagy/mediabunny) 
 
 Additional video decoding uses [FFmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm). Its package versions, licenses, source links and asset checksums are included in `vendor/ffmpeg/`.
 
-3D rendering and rig loading use [Three.js](https://threejs.org/) and [three-vrm](https://github.com/pixiv/three-vrm). Pinned runtime files, MIT licenses, upstream links and checksums are included in `vendor/three/` and `vendor/three-vrm/`. No runtime CDN or backend is required.
+3D rendering and rig loading use [Three.js](https://threejs.org/) and [three-vrm](https://github.com/pixiv/three-vrm). Pinned runtime files, MIT licenses, upstream links and checksums are included in `vendor/three/` and `vendor/three-vrm/`. The renderer itself requires no runtime CDN or backend. Optional neural texture completion downloads pinned ONNX Runtime files from jsDelivr and pinned LaMa weights from Hugging Face; only static assets are fetched, and inference remains on-device. See [neural dependency notices](vendor/neural/NOTICE.md).
 
 ## Optimization direction
 
-Keep reconstruction separate from animation: create or import a character once, cache its geometry and textures, and reuse it across clips. Track at analysis resolution, reuse completed tracks, precompute motion, and use GPU skinning for display. Future learned reconstruction models need measured browser memory, speed and visual-quality benchmarks before adding them to the app. Quantization, smaller models, cached multi-view references and WebGPU are candidates to evaluate beyond the current geometric image generator.
+Keep reconstruction separate from animation: create or import a character once, cache its geometry and textures, and reuse it across clips. Track at analysis resolution, reuse completed tracks, precompute motion, and use GPU skinning for display. Neural texture completion is separate from geometry and motion, runs once per character build and is embedded in exported GLB files. Full learned multi-view geometry still needs browser memory, speed and quality benchmarks. Quantization, smaller models and cached multi-view references remain possible next steps.
 
 Cloud resources can help develop the local engine without becoming a runtime requirement:
 

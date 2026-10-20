@@ -21,6 +21,7 @@ export function createAvatarStudio({ engine, detectImage, onChange, onError, onP
     photoDrop: $('#avatar-photo-drop'), photoChoose: $('#avatar-photo-choose'), photoChange: $('#avatar-photo-change'),
     photoRemove: $('#avatar-photo-remove'), photoIdle: $('#avatar-photo-idle'), photoPreview: $('#avatar-photo-preview'),
     photoImage: $('#avatar-photo-image'), photoName: $('#avatar-photo-name'), rebuild: $('#avatar-rebuild'),
+    neural: $('#avatar-neural'), neuralHint: $('#avatar-neural-hint'),
     download: $('#avatar-download'), progress: $('#avatar-build-progress'), emptyHint: $('#avatar-empty-hint'), tag: $('#avatar-preview-tag'),
     modes: [...document.querySelectorAll('input[name="character-mode"]')],
     sources: [...document.querySelectorAll('input[name="avatar-source"]')],
@@ -64,6 +65,9 @@ export function createAvatarStudio({ engine, detectImage, onChange, onError, onP
     for (const control of [elements.photoInput, elements.photoChoose, elements.photoChange, elements.photoRemove]) control.disabled = disabled;
     elements.rebuild.disabled = disabled || loading || !slots.image;
     elements.rebuild.hidden = !slots.image;
+    elements.rebuild.textContent = elements.neural.checked ? 'Regenerate sides and back' : 'Rebuild with simple textures';
+    elements.neural.disabled = disabled || loading;
+    elements.neuralHint.textContent = elements.neural.checked ? 'Local AI texture completion · about 230 MB first download. Hidden details are estimates.' : 'Uses simple color estimates without downloading the texture model.';
     elements.download.disabled = !ready || disabled || loading;
     elements.cancelLoad.hidden = !loading;
     elements.cancelLoad.disabled = busy || exporting;
@@ -195,13 +199,21 @@ export function createAvatarStudio({ engine, detectImage, onChange, onError, onP
     loading = false;
     if (message) status(avatar ? 'Loading cancelled. Your previous character is still available.' : 'Loading cancelled. Choose a 3D character to continue.', avatar ? 'ready' : '');
     updateControls();
-    notify();
+    notify(false);
   }
   function sourceProgress(value, message) {
     const progress = typeof value === 'number' ? value : value?.progress;
     if (Number.isFinite(progress)) elements.progress.value = Math.max(0, Math.min(1, progress));
+    else elements.progress.removeAttribute('value');
+    if (value?.phase) elements.progress.dataset.phase = value.phase;
     const text = message || value?.message;
-    if (text) status(text, 'loading');
+    if (text) { status(text, 'loading'); elements.progress.setAttribute('aria-valuetext', text); }
+  }
+  function readyMessage(kind = sourceKind) {
+    if (!slots[kind]) return kind === 'image' ? 'Add an image to build a 3D character.' : 'Choose a rigged GLB or VRM character.';
+    if (kind === 'model') return `${slots.model.avatar.name} · humanoid skeleton ready`;
+    const method = slots.image.avatar.diagnostics?.hiddenTexture || slots.image.hiddenTexture;
+    return method === 'neural' ? '3D character ready with AI-completed textures. Depth and hidden details remain estimates.' : '3D character ready with simple estimated textures.';
   }
   function releaseSlot(slot, keepUrl = null) {
     slot?.avatar.dispose();
@@ -225,7 +237,7 @@ export function createAvatarStudio({ engine, detectImage, onChange, onError, onP
     if (kind === 'image') elements.photoImage.src = record.url;
     releaseSlot(previous, record.url);
     renderPreview();
-    status(kind === 'image' ? '3D character ready. Depth and unseen surfaces are estimated.' : `${avatar.name} · humanoid skeleton ready`, 'ready');
+    status(readyMessage(kind), 'ready');
     elements.note.textContent = motion ? 'Play or scrub the tracked motion. The selected camera view is used for export.' : 'Animate to track your reference. You can then play or scrub the movement here.';
   }
   function selectSource(kind) {
@@ -247,7 +259,7 @@ export function createAvatarStudio({ engine, detectImage, onChange, onError, onP
     } catch (error) {
       contextLost = true; reportError(error); updateControls(); notify(); return;
     }
-    status(avatar ? kind === 'image' ? '3D character ready. Depth and unseen surfaces are estimated.' : `${avatar.name} · humanoid skeleton ready` : kind === 'image' ? 'Add an image to build a 3D character.' : 'Choose a rigged GLB or VRM character.', avatar ? 'ready' : '');
+    status(readyMessage(kind), avatar ? 'ready' : '');
     updateControls(); notify();
   }
   async function acceptFile(file) {
@@ -311,36 +323,43 @@ export function createAvatarStudio({ engine, detectImage, onChange, onError, onP
     }
     if (file.size > MAX_IMAGE_BYTES) { reportError(new Error('Choose a character image smaller than 20 MB.')); return; }
     const request = ++version;
+    const hiddenTexture = elements.neural.checked ? 'neural' : 'simple';
+    const previousView = reuse && isReady() ? { camera: cameraSnapshot(), time: previewTime, selectedView } : null;
     loadController?.abort();
     const controller = new AbortController(); loadController = controller;
     loading = true; elements.progress.value = 0;
-    status('Reading character image…', 'loading'); updateControls(); notify();
+    status('Reading character image…', 'loading'); updateControls(); notify(false);
     const current = () => !disposed && request === version && !controller.signal.aborted;
     let record = null, candidate = null, committed = false;
     try {
       record = reuse || await decodePhoto(file, controller.signal);
       if (!current()) return;
-      status('Detecting the character’s joints…', 'loading');
+      status(reuse?.rig ? 'Preparing the character’s joints…' : 'Detecting the character’s joints…', 'loading');
       const detect = detectImage || engine?.rigImage?.bind(engine);
       if (!detect) throw new Error('The image pose detector is unavailable. Reload this page and try again.');
-      const rig = await detect(record.image, { signal: controller.signal, onProgress: value => {
+      const rig = reuse?.rig || await detect(record.image, { signal: controller.signal, onProgress: value => {
         if (current()) sourceProgress({ ...value, progress: .1 + Math.max(0, Math.min(1, value?.progress || 0)) * .35 });
       } });
       if (!current()) return;
       const [api, builder] = await Promise.all([dependencies(), imageModule ??= import('./image-avatar.js').catch(error => { imageModule = null; throw error; })]);
       if (!current()) return;
       status('Creating 3D character…', 'loading');
-      candidate = await builder.createImageAvatar(record.image, { rig, name: file.name.replace(/\.[^.]+$/, ''), signal: controller.signal,
-        onProgress: value => { if (current()) sourceProgress({ ...value, progress: .45 + Math.max(0, Math.min(1, value?.progress || 0)) * .55 }); },
+      candidate = await builder.createImageAvatar(record.image, { rig, name: file.name.replace(/\.[^.]+$/, ''), hiddenTexture, signal: controller.signal,
+        onProgress: value => { if (current()) sourceProgress(value); },
       });
       if (!current()) return;
-      commitAvatar(candidate, api, { ...record, rig }, 'image'); candidate = null; committed = true;
+      commitAvatar(candidate, api, { ...record, rig, hiddenTexture }, 'image'); candidate = null; committed = true;
+      if (previousView) {
+        adjustingCamera = true;
+        try { restoreCamera(previousView.camera); selectedView = previousView.selectedView; renderPreview(previousView.time); }
+        finally { adjustingCamera = false; }
+      }
     } catch (error) {
       if (current()) reportError(error.code === 'POSE_NOT_FOUND' ? new Error('No full-body pose was found. Choose a clear, front-facing image with the arms and legs visible.') : error);
     } finally {
       candidate?.dispose();
       if (record && !reuse && !committed) URL.revokeObjectURL(record.url);
-      if (current()) { loading = false; loadController = null; updateControls(); notify(); }
+      if (current()) { loading = false; loadController = null; updateControls(); notify(committed); }
     }
   }
   async function downloadModel() {
@@ -499,6 +518,7 @@ export function createAvatarStudio({ engine, detectImage, onChange, onError, onP
   listen(elements.photoInput, 'change', () => { const file = elements.photoInput.files?.[0]; elements.photoInput.value = ''; void buildPhoto(file); });
   listen(elements.photoRemove, 'click', removeAvatar);
   listen(elements.rebuild, 'click', () => { if (!loading && slots.image) void buildPhoto(slots.image.file, slots.image); });
+  listen(elements.neural, 'change', updateControls);
   listen(elements.download, 'click', () => { void downloadModel(); });
   listen(elements.cancelLoad, 'click', () => { if (!busy && !exporting) cancelLoading(); });
   for (const event of ['dragenter', 'dragover']) listen(elements.drop, event, e => { e.preventDefault(); if (!locked()) elements.drop.classList.add('dragging'); });
