@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultRig, poseBounds, interpolatePose, boneTransform, triangleTransform, drawPuppet } from '../public/puppet.js';
+import { defaultRig, poseBounds, interpolatePose, boneTransform, triangleTransform, drawPuppet } from '../puppet.js';
 
 const apply = (matrix, point) => ({ x: matrix.a * point.x + matrix.c * point.y + matrix.e, y: matrix.b * point.x + matrix.d * point.y + matrix.f });
 function near(actual, expected, tolerance = 1e-8) {
