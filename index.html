@@ -52,7 +52,7 @@
           <form id="creation-form" class="creation-panel" novalidate>
             <div class="panel-heading"><h2>Source files</h2></div>
             <section class="upload-section">
-              <div class="field-heading"><label for="character-input">Character image</label></div>
+              <div class="field-heading"><label for="character-input">Character image</label><button type="button" class="inline-upload" id="character-change" hidden>Change image</button></div>
               <div class="drop-zone" id="character-drop">
                 <input id="character-input" class="file-input" type="file" accept="image/png,image/jpeg,image/webp">
                 <div class="drop-idle" id="character-idle"><div class="upload-icon"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></div><p>Drop an image here</p><span>or <button class="inline-upload" type="button" id="character-choose">browse files</button></span><small>PNG, JPG, WebP · up to 20 MB</small></div>
@@ -61,13 +61,13 @@
               <p class="field-hint">Use a full-body image. Transparent PNG works best. <button type="button" class="inline-upload" id="adjust-rig" disabled>Adjust joints</button> <button type="button" class="inline-upload" id="detect-rig" hidden>Detect again</button></p><p class="field-hint rig-status" id="rig-status" role="status" aria-live="polite">Joints are detected when you add an image.</p>
             </section>
             <section class="upload-section">
-              <div class="field-heading"><label for="motion-input">Motion reference</label></div>
+              <div class="field-heading"><label for="motion-input">Motion reference</label><button type="button" class="inline-upload" id="motion-change" hidden>Change video</button></div>
               <div class="drop-zone motion-drop" id="motion-drop">
-                <input id="motion-input" class="file-input" type="file" accept="video/mp4,video/webm">
-                <div class="drop-idle" id="motion-idle"><div class="upload-icon"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg></div><p>Drop a video here</p><span>or <button class="inline-upload" type="button" id="motion-choose">browse files</button></span><small>MP4, WebM · up to 100 MB</small></div>
+                <input id="motion-input" class="file-input" type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm,.avi,.hevc,.h265,.ts,.mts,.m2ts,.wmv,.mpg,.mpeg,.3gp,.ogv,.vob,.flv">
+                <div class="drop-idle" id="motion-idle"><div class="upload-icon"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg></div><p>Drop a video here</p><span>or <button class="inline-upload" type="button" id="motion-choose">browse files</button></span><small>MP4, MOV, MKV, HEVC & more · up to 100 MB</small></div>
                 <div class="upload-preview video-upload-preview" id="motion-preview" hidden><video id="motion-video" controls muted playsinline preload="metadata"></video><div class="upload-file-bar"><span id="motion-name"></span><button type="button" class="icon-button" id="motion-remove" aria-label="Remove motion reference"><svg class="icon"><use href="#i-close"/></svg></button></div></div>
               </div>
-              <p class="field-hint" id="motion-hint">Use a clip with one person clearly in frame.</p>
+              <p class="field-hint" id="motion-hint">Use a clip with one person clearly in frame.</p><p class="field-hint">Videos that need conversion are prepared on this device.</p><p class="field-hint" id="video-import-status" role="status" aria-live="polite"></p><button type="button" class="text-button" id="cancel-import" hidden>Cancel import</button>
             </section>
             <div class="settings-section">
               <div class="field-heading"><h3>Output</h3></div>
@@ -108,7 +108,7 @@
         <div class="engine-grid">
           <div class="engine-main">
             <section class="settings-card"><div class="settings-card-heading"><div><h2>How it works</h2></div></div><p class="about-description">Flowmotion detects the joints in your character image and tracks the person in your reference video. It moves sections of the image to follow that pose.</p><p class="about-description">All processing happens in your browser. Your images and videos stay on your device. No GPU server or API key is required.</p><p class="about-description">Exports are silent H.264 MP4 videos with no added watermark. The library uses this browser's storage; download a copy of any video you want to keep.</p></section>
-            <section class="settings-card hardware-card"><h2>Limitations</h2><p>This is 2D cutout animation. It cannot create unseen sides of the character, reconstruct hidden limbs, or change facial expressions. Large turns, overlapping limbs and fast movement may look distorted.</p><p>Use a clear, front-facing, full-body character and a reference showing one person. Transparent PNGs give the cleanest edges. Select <strong>Adjust joints</strong> if automatic detection misses the pose.</p><p>The Reference video background keeps the original person visible behind your character.</p></section>
+            <section class="settings-card hardware-card"><h2>Limitations</h2><p>This is 2D cutout animation. It cannot create unseen sides of the character, reconstruct hidden limbs, or change facial expressions. Large turns, overlapping limbs and fast movement may look distorted.</p><p>Use a clear, front-facing, full-body character and a reference showing one person. Transparent PNGs give the cleanest edges. Select <strong>Adjust joints</strong> if automatic detection misses the pose.</p><p>MP4, MOV, MKV, AVI, WebM, HEVC/H.265 and other common video formats can be imported. Files your browser cannot play are converted locally to an editing copy of up to 10 seconds. Conversion can take longer for large or high-resolution videos.</p><p>The Reference video background keeps the original person visible behind your character.</p></section>
           </div>
           <aside class="setup-sidebar settings-card"><h2>Getting started</h2><ol class="setup-steps"><li><span>1</span><div><h3>Add a character</h3><p>Add a full-body image. Its joints are detected automatically.</p></div></li><li><span>2</span><div><h3>Add a motion reference</h3><p>Choose a video with one person clearly visible.</p></div></li><li><span>3</span><div><h3>Animate and download</h3><p>Keep this tab visible during export.</p></div></li></ol><p class="engine-fineprint">Chrome or Edge is recommended for video export. Use images and videos you have permission to use.</p><button class="secondary-button" id="about-create" type="button">Back to editor <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></aside>
         </div>

@@ -15,10 +15,14 @@ const DEFAULT_POINTS = [
   [.415, .915], [.578, .940], [.422, .940], [.625, .955],
   [.375, .955],
 ];
+const DEFAULT_LANDMARKS = DEFAULT_POINTS.map(([x, y]) => Object.freeze({ x, y, z: 0, visibility: 1 }));
+const LEG_BONES = [[23, 25, .22], [24, 26, .22], [25, 27, .16], [26, 28, .16], [27, 31, .13], [28, 32, .13]];
+const ARM_BONES = [[11, 13, .16], [12, 14, .16], [13, 15, .13], [14, 16, .13], [15, 19, .105], [16, 20, .105]];
+const TORSO_TRIANGLES = [[0, 1, 2], [0, 2, 3]];
 
 /** Return independent, editable full-body source landmarks. */
 export function defaultRig() {
-  return DEFAULT_POINTS.map(([x, y]) => ({ x, y, z: 0, visibility: 1 }));
+  return DEFAULT_LANDMARKS.map(point => ({ ...point }));
 }
 
 const validPoint = point => point && Number.isFinite(point.x) && Number.isFinite(point.y);
@@ -31,20 +35,20 @@ const add = (a, b) => ({ x: a.x + b.x, y: a.y + b.y });
 
 /** Invisible and malformed points do not enlarge the returned bounds. */
 export function poseBounds(landmarks) {
-  const points = Array.isArray(landmarks) ? landmarks.filter(visiblePoint) : [];
-  if (!points.length) return { x: 0, y: 0, minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0, centerX: 0, centerY: 0 };
-  const minX = Math.min(...points.map(point => point.x));
-  const minY = Math.min(...points.map(point => point.y));
-  const maxX = Math.max(...points.map(point => point.x));
-  const maxY = Math.max(...points.map(point => point.y));
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const point of Array.isArray(landmarks) ? landmarks : []) {
+    if (!visiblePoint(point)) continue;
+    minX = Math.min(minX, point.x); minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x); maxY = Math.max(maxY, point.y);
+  }
+  if (minX === Infinity) return { x: 0, y: 0, minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0, centerX: 0, centerY: 0 };
   return { x: minX, y: minY, minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY, centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2 };
 }
 
 /** Smooth tracked coordinates, holding the last good point during occlusion. */
 export function interpolatePose(from, to, amount = .5) {
   const t = Number.isFinite(amount) ? Math.max(0, Math.min(1, amount)) : .5;
-  const defaults = defaultRig();
-  return defaults.map((fallback, index) => {
+  return DEFAULT_LANDMARKS.map((fallback, index) => {
     const start = validPoint(from?.[index]) ? from[index] : visiblePoint(to?.[index]) ? to[index] : fallback;
     const end = visiblePoint(to?.[index]) ? to[index] : start;
     return {
@@ -62,13 +66,23 @@ export function interpolatePose(from, to, amount = .5) {
  * Degenerate inputs return null rather than producing nonfinite transforms.
  */
 export function boneTransform(sourceA, sourceB, targetA, targetB, perpendicularScale) {
-  if (![sourceA, sourceB, targetA, targetB].every(validPoint)) return null;
+  return transformPreparedBone(prepareBone(sourceA, sourceB), targetA, targetB, perpendicularScale);
+}
+
+function prepareBone(sourceA, sourceB) {
+  if (!validPoint(sourceA) || !validPoint(sourceB)) return null;
   const sourceLength = distance(sourceA, sourceB);
-  const targetLength = distance(targetA, targetB);
-  if (sourceLength < EPSILON || targetLength < EPSILON) return null;
+  if (sourceLength < EPSILON) return null;
   const sourceU = multiply(subtract(sourceB, sourceA), 1 / sourceLength);
+  return { sourceA, sourceLength, sourceU, sourceV: { x: -sourceU.y, y: sourceU.x } };
+}
+
+function transformPreparedBone(bone, targetA, targetB, perpendicularScale) {
+  if (!bone || !validPoint(targetA) || !validPoint(targetB)) return null;
+  const targetLength = distance(targetA, targetB);
+  if (targetLength < EPSILON) return null;
+  const { sourceA, sourceLength, sourceU, sourceV } = bone;
   const targetU = multiply(subtract(targetB, targetA), 1 / targetLength);
-  const sourceV = { x: -sourceU.y, y: sourceU.x };
   const targetV = { x: -targetU.y, y: targetU.x };
   const along = targetLength / sourceLength;
   const across = Number.isFinite(perpendicularScale) && perpendicularScale > 0 ? perpendicularScale : along;
@@ -81,28 +95,39 @@ export function boneTransform(sourceA, sourceB, targetA, targetB, perpendicularS
 
 /** Map three image coordinates onto a target triangle. */
 export function triangleTransform(source, target) {
-  if (source?.length !== 3 || target?.length !== 3 || ![...source, ...target].every(validPoint)) return null;
+  return transformPreparedTriangle(prepareTriangle(source), target);
+}
+
+function prepareTriangle(source) {
+  if (source?.length !== 3 || !source.every(validPoint)) return null;
   const [p, q, r] = source;
-  const [u, v, w] = target;
   const determinant = (q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y);
+  if (Math.abs(determinant) < EPSILON) return null;
+  return { p, qx: q.x - p.x, qy: q.y - p.y, rx: r.x - p.x, ry: r.y - p.y, determinant };
+}
+
+function transformPreparedTriangle(source, target) {
+  if (!source || target?.length !== 3 || !target.every(validPoint)) return null;
+  const { p, qx, qy, rx, ry, determinant } = source;
+  const [u, v, w] = target;
   const targetDeterminant = (v.x - u.x) * (w.y - u.y) - (w.x - u.x) * (v.y - u.y);
-  if (Math.abs(determinant) < EPSILON || Math.abs(targetDeterminant) < EPSILON) return null;
-  const a = ((v.x - u.x) * (r.y - p.y) - (w.x - u.x) * (q.y - p.y)) / determinant;
-  const c = ((w.x - u.x) * (q.x - p.x) - (v.x - u.x) * (r.x - p.x)) / determinant;
-  const b = ((v.y - u.y) * (r.y - p.y) - (w.y - u.y) * (q.y - p.y)) / determinant;
-  const d = ((w.y - u.y) * (q.x - p.x) - (v.y - u.y) * (r.x - p.x)) / determinant;
+  if (Math.abs(targetDeterminant) < EPSILON) return null;
+  const a = ((v.x - u.x) * ry - (w.x - u.x) * qy) / determinant;
+  const c = ((w.x - u.x) * qx - (v.x - u.x) * rx) / determinant;
+  const b = ((v.y - u.y) * ry - (w.y - u.y) * qy) / determinant;
+  const d = ((w.y - u.y) * qx - (v.y - u.y) * rx) / determinant;
   return { a, b, c, d, e: u.x - a * p.x - c * p.y, f: u.y - b * p.x - d * p.y };
 }
 
 function texture(ctx, image, matrix, sourceWidth, sourceHeight) {
-  if (!matrix || !Object.values(matrix).every(Number.isFinite)) return false;
+  if (!matrix || !Number.isFinite(matrix.a) || !Number.isFinite(matrix.b) || !Number.isFinite(matrix.c) || !Number.isFinite(matrix.d) || !Number.isFinite(matrix.e) || !Number.isFinite(matrix.f)) return false;
   ctx.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
   ctx.drawImage(image, 0, 0, sourceWidth, sourceHeight);
   return true;
 }
 
 function drawTriangle(ctx, image, source, target, sourceWidth, sourceHeight) {
-  const matrix = triangleTransform(source, target);
+  const matrix = transformPreparedTriangle(source, target);
   if (!matrix) return false;
   // Half a pixel of overlap avoids transparent seams on the torso diagonal.
   const center = multiply(target.reduce(add, { x: 0, y: 0 }), 1 / 3);
@@ -130,8 +155,9 @@ function capsulePath(ctx, a, b, radius) {
   ctx.closePath();
 }
 
-function drawBone(ctx, image, source, target, start, end, sourceRadius, scale, sourceWidth, sourceHeight) {
-  const matrix = boneTransform(source[start], source[end], target[start], target[end], scale);
+function drawBone(ctx, image, bone, target, scale, sourceWidth, sourceHeight) {
+  const { start, end, sourceRadius } = bone;
+  const matrix = transformPreparedBone(bone.basis, target[start], target[end], scale);
   if (!matrix || !Number.isFinite(sourceRadius) || sourceRadius <= 0) return false;
   ctx.save();
   capsulePath(ctx, target[start], target[end], Math.max(.5, sourceRadius * scale));
@@ -168,8 +194,7 @@ function headGeometry(points, shoulderWidth) {
   return { center, radiusX, radiusY, angle };
 }
 
-function drawHead(ctx, image, source, target, sourceShoulderWidth, targetShoulderWidth, sourceWidth, sourceHeight) {
-  const from = headGeometry(source, sourceShoulderWidth);
+function drawHead(ctx, image, from, target, targetShoulderWidth, sourceWidth, sourceHeight) {
   const to = headGeometry(target, targetShoulderWidth);
   if (![from.radiusX, from.radiusY, to.radiusX, to.radiusY].every(value => value > EPSILON && Number.isFinite(value))) return false;
   ctx.save();
@@ -186,6 +211,28 @@ function drawHead(ctx, image, source, target, sourceShoulderWidth, targetShoulde
   return true;
 }
 
+/** Snapshot source geometry once. Prepare again after editing the rig or texture. */
+export function preparePuppet({ image, rig, cutout } = {}) {
+  const sourceImage = cutout && typeof cutout === 'object' ? cutout : image;
+  const sourceWidth = sourceImage?.naturalWidth || sourceImage?.videoWidth || sourceImage?.width;
+  const sourceHeight = sourceImage?.naturalHeight || sourceImage?.videoHeight || sourceImage?.height;
+  if (!sourceImage || ![sourceWidth, sourceHeight].every(value => Number.isFinite(value) && value > 0)) return null;
+  const sourceNormalized = DEFAULT_LANDMARKS.map((point, index) => ({ ...(validPoint(rig?.[index]) ? rig[index] : point) }));
+  const source = sourceNormalized.map(point => ({ x: point.x * sourceWidth, y: point.y * sourceHeight }));
+  const sourceShoulderWidth = Math.max(1, distance(source[11], source[12]));
+  const sourceNeck = midpoint(source[11], source[12]);
+  const sourceTorso = distance(sourceNeck, midpoint(source[23], source[24]));
+  const sourceQuad = torsoQuad(source);
+  const bones = definitions => definitions.map(([start, end, radius]) => ({ start, end, sourceRadius: sourceShoulderWidth * radius, basis: prepareBone(source[start], source[end]) }));
+  return {
+    sourceImage, sourceWidth, sourceHeight, sourceNormalized, sourceShoulderWidth, sourceTorso,
+    legs: bones(LEG_BONES), arms: bones(ARM_BONES),
+    triangles: TORSO_TRIANGLES.map(indices => prepareTriangle(indices.map(index => sourceQuad[index]))),
+    neck: { start: 0, end: 1, sourceRadius: sourceShoulderWidth * .12, basis: prepareBone(sourceNeck, source[0]) },
+    head: headGeometry(source, sourceShoulderWidth),
+  };
+}
+
 /**
  * Draw textured body parts into an existing canvas without clearing it.
  * `cutout`, if provided as an image/canvas, replaces `image` as the texture.
@@ -193,49 +240,36 @@ function drawHead(ctx, image, source, target, sourceShoulderWidth, targetShoulde
  * use rounded clips so no rectangular patches of background follow the limbs.
  * Target x/y are used directly: lateral movement in the motion clip is retained.
  */
-export function drawPuppet(ctx, { image, rig, pose, width, height, cutout } = {}) {
-  const sourceImage = cutout && typeof cutout === 'object' ? cutout : image;
-  const sourceWidth = sourceImage?.naturalWidth || sourceImage?.videoWidth || sourceImage?.width;
-  const sourceHeight = sourceImage?.naturalHeight || sourceImage?.videoHeight || sourceImage?.height;
-  if (!ctx || !sourceImage || ![sourceWidth, sourceHeight, width, height].every(value => Number.isFinite(value) && value > 0)) return { drawn: false, segmentsDrawn: 0, bounds: poseBounds([]) };
-  const fallback = defaultRig();
-  const sourceNormalized = fallback.map((point, index) => validPoint(rig?.[index]) ? rig[index] : point);
+export function drawPuppet(ctx, { image, rig, pose, width, height, cutout, prepared } = {}) {
+  const asset = prepared || preparePuppet({ image, rig, cutout });
+  if (!ctx || !asset || ![width, height].every(value => Number.isFinite(value) && value > 0)) return { drawn: false, segmentsDrawn: 0, bounds: poseBounds([]) };
+  const { sourceImage, sourceWidth, sourceHeight, sourceNormalized, sourceShoulderWidth, sourceTorso } = asset;
   const targetNormalized = sourceNormalized.map((point, index) => validPoint(pose?.[index]) ? pose[index] : point);
-  const source = sourceNormalized.map(point => ({ x: point.x * sourceWidth, y: point.y * sourceHeight }));
   const target = targetNormalized.map(point => ({ x: point.x * width, y: point.y * height }));
-  const sourceShoulderWidth = Math.max(1, distance(source[11], source[12]));
   const targetShoulderWidth = Math.max(1, distance(target[11], target[12]));
-  const sourceTorso = distance(midpoint(source[11], source[12]), midpoint(source[23], source[24]));
   const targetTorso = distance(midpoint(target[11], target[12]), midpoint(target[23], target[24]));
   // Torso length remains stable when the person turns and shoulder width shrinks.
   const bodyScale = targetTorso > EPSILON && sourceTorso > EPSILON ? targetTorso / sourceTorso : targetShoulderWidth / sourceShoulderWidth;
   const scale = Math.max(.02, Math.min(100, bodyScale));
   let segmentsDrawn = 0;
-  const bone = (a, b, radius) => { if (drawBone(ctx, sourceImage, source, target, a, b, sourceShoulderWidth * radius, scale, sourceWidth, sourceHeight)) segmentsDrawn++; };
+  const bone = definition => { if (drawBone(ctx, sourceImage, definition, target, scale, sourceWidth, sourceHeight)) segmentsDrawn++; };
   ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
   // Legs are covered by the torso at the hip; rounded ends overlap at joints.
-  bone(23, 25, .22); bone(24, 26, .22);
-  bone(25, 27, .16); bone(26, 28, .16);
-  bone(27, 31, .13); bone(28, 32, .13);
-  const sourceQuad = torsoQuad(source);
+  asset.legs.forEach(bone);
   const targetQuad = torsoQuad(target);
-  for (const indices of [[0, 1, 2], [0, 2, 3]]) {
-    if (drawTriangle(ctx, sourceImage, indices.map(index => sourceQuad[index]), indices.map(index => targetQuad[index]), sourceWidth, sourceHeight)) segmentsDrawn++;
+  for (let index = 0; index < TORSO_TRIANGLES.length; index++) {
+    if (drawTriangle(ctx, sourceImage, asset.triangles[index], TORSO_TRIANGLES[index].map(vertex => targetQuad[vertex]), sourceWidth, sourceHeight)) segmentsDrawn++;
   }
-  bone(11, 13, .16); bone(12, 14, .16);
-  bone(13, 15, .13); bone(14, 16, .13);
-  bone(15, 19, .105); bone(16, 20, .105);
+  asset.arms.forEach(bone);
 
   // A neck texture bridges the head ellipse and the shoulder edge.
-  const sourceNeck = midpoint(source[11], source[12]);
   const targetNeck = midpoint(target[11], target[12]);
-  const neckSource = [sourceNeck, source[0]];
   const neckTarget = [targetNeck, target[0]];
-  if (drawBone(ctx, sourceImage, neckSource, neckTarget, 0, 1, sourceShoulderWidth * .12, scale, sourceWidth, sourceHeight)) segmentsDrawn++;
-  if (drawHead(ctx, sourceImage, source, target, sourceShoulderWidth, targetShoulderWidth, sourceWidth, sourceHeight)) segmentsDrawn++;
+  if (drawBone(ctx, sourceImage, asset.neck, neckTarget, scale, sourceWidth, sourceHeight)) segmentsDrawn++;
+  if (drawHead(ctx, sourceImage, asset.head, target, targetShoulderWidth, sourceWidth, sourceHeight)) segmentsDrawn++;
   ctx.restore();
   return { drawn: segmentsDrawn > 0, segmentsDrawn, bounds: poseBounds(targetNormalized) };
 }

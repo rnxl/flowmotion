@@ -11,6 +11,21 @@ export function alignedInferenceSize(width, height) {
   return { width: alignedWidth, height: Math.max(1, Math.round(height * alignedWidth / width)) };
 }
 
+/** A failed GPU readback can look like a valid all-zero float mask. Never let
+ * that silently erase a detected character when the mask becomes alpha. */
+export function validateSegmentationMask(mask) {
+  const invalid = () => Object.assign(new Error('The character cutout could not be read. Detect the character again or try a different image.'), { code: 'POSE_MASK_INVALID' });
+  if (!mask || !Number.isInteger(mask.width) || !Number.isInteger(mask.height) || mask.width < 1 || mask.height < 1 || mask.data?.length !== mask.width * mask.height) throw invalid();
+  let foreground = false;
+  for (const value of mask.data) {
+    if (!Number.isFinite(value)) throw invalid();
+    // The renderer feathers from 0.25 to 0.75, so weaker masks are invisible.
+    if (value > .25) foreground = true;
+  }
+  if (!foreground) throw invalid();
+  return mask;
+}
+
 export function pointConfidence(point) {
   if (!valid(point)) return 0;
   const visibility = Number.isFinite(point.visibility) ? point.visibility : 0;
