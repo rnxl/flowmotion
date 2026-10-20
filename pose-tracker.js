@@ -165,7 +165,7 @@ export async function createPoseTracker({ onProgress, signal, preferGPU = true }
           let pose;
           try { check(operation.signal); pose = await active.call('video-frame', { image: frame.image, time }, { signal: operation.signal, transfer: [frame.image] }); }
           finally { frame.image.close?.(); }
-          if (pose) { confidenceSum += pose.confidence; heldJoints += pose.heldJoints; frames.push({ time, landmarks: pose.landmarks }); }
+          if (pose) { confidenceSum += pose.confidence; heldJoints += pose.heldJoints; frames.push({ time, landmarks: pose.landmarks, ...(pose.worldLandmarks ? { worldLandmarks: pose.worldLandmarks } : {}) }); }
           progress?.({ phase: 'tracking', progress: (index + 1) / count, message: `Tracing motion: ${index + 1} of ${count} frames` });
           if (active.info.threading === 'main') await new Promise(resolve => setTimeout(resolve, 0));
         }
@@ -173,9 +173,10 @@ export async function createPoseTracker({ onProgress, signal, preferGPU = true }
         if (!frames.length) throw codedError('No person was found in the motion video. Use a well-lit clip with one person visible from head to feet.', 'POSE_NOT_FOUND');
         const coverage = frames.length / count;
         if (coverage < .5) throw codedError('The person was lost in more than half of the motion clip. Choose a clearer full-body clip.', 'POSE_TRACKING_UNRELIABLE');
-        return { frames, duration: clipDuration, fps, quality: { model: 'pose-landmarker-full', ...active.info,
+        return { frames, duration: clipDuration, fps, width: video.videoWidth, height: video.videoHeight, quality: { model: 'pose-landmarker-full', ...active.info,
           processingWidth: processingSize.width, processingHeight: processingSize.height,
           coverage, detectedFrames: frames.length, totalFrames: count, heldJoints, meanConfidence: confidenceSum / frames.length,
+          worldLandmarkFrames: frames.filter(frame => frame.worldLandmarks).length,
           warnings: coverage < .9 ? ['The person was briefly lost in parts of this clip; those gaps are interpolated.'] : [],
         } };
       } catch (error) { handleFailure(error); throw error; }

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101010">
-  <meta name="description" content="Create a 2D character animation from an image and a motion reference. Process files in your browser and export without a watermark.">
+  <meta name="description" content="Animate an image or a rigged 3D character using a motion reference. Process files in your browser and export without a watermark.">
   <title>Flowmotion — Editor</title>
   <link rel="stylesheet" href="./styles.css">
   <script src="./app.js" type="module"></script>
@@ -47,11 +47,12 @@
 
     <main>
       <section id="studio-view" class="view" aria-labelledby="studio-title">
-        <div class="page-heading"><div><h1 id="studio-title">New animation</h1><p>Add a character image and a motion reference.</p></div></div>
+        <div class="page-heading"><div><h1 id="studio-title">New animation</h1><p>Add a character and a motion reference.</p></div></div>
         <div class="studio-grid">
           <form id="creation-form" class="creation-panel" novalidate>
             <div class="panel-heading"><h2>Source files</h2></div>
-            <section class="upload-section">
+            <fieldset id="character-mode" class="character-mode"><legend>Character type</legend><div class="segmented-control"><label><input type="radio" name="character-mode" value="image" checked><span>Image</span></label><label><input type="radio" name="character-mode" value="avatar"><span>3D character</span></label></div></fieldset>
+            <section class="upload-section" id="image-source-group">
               <div class="field-heading"><label for="character-input">Character image</label><button type="button" class="inline-upload" id="character-change" hidden>Change image</button></div>
               <div class="drop-zone" id="character-drop">
                 <input id="character-input" class="file-input" type="file" accept="image/png,image/jpeg,image/webp">
@@ -59,6 +60,17 @@
                 <div class="upload-preview" id="character-preview" hidden><img id="character-image" alt="Character image"><div class="upload-file-bar"><span id="character-name"></span><button type="button" class="icon-button" id="character-remove" aria-label="Remove character image"><svg class="icon"><use href="#i-close"/></svg></button></div></div>
               </div>
               <p class="field-hint">Use a full-body image. Transparent PNG works best. <button type="button" class="inline-upload" id="adjust-rig" disabled>Adjust joints</button> <button type="button" class="inline-upload" id="detect-rig" hidden>Detect again</button></p><p class="field-hint rig-status" id="rig-status" role="status" aria-live="polite">Joints are detected when you add an image.</p>
+            </section>
+            <section class="upload-section" id="avatar-source-group" hidden>
+              <div class="field-heading"><label for="avatar-input">3D character</label><button type="button" class="inline-upload" id="avatar-change" hidden>Change model</button></div>
+              <div class="drop-zone avatar-drop" id="avatar-drop">
+                <input id="avatar-input" class="file-input" type="file" accept=".glb,.vrm">
+                <div class="drop-idle" id="avatar-idle"><div class="upload-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Z M4 8l8 5 8-5 M12 13v8"/></svg></div><p>Drop a 3D character here</p><span>or <button class="inline-upload" type="button" id="avatar-choose">browse files</button></span><small>Rigged GLB or VRM · up to 50 MB</small></div>
+                <div id="avatar-file" class="avatar-file" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Z M4 8l8 5 8-5 M12 13v8"/></svg><span id="avatar-name"></span><button type="button" class="icon-button" id="avatar-remove" aria-label="Remove 3D character"><svg class="icon"><use href="#i-close"/></svg></button></div>
+              </div>
+              <p class="field-hint">Use a humanoid model with a skeleton and skin weights. Textures must be included in the file.</p>
+              <p class="field-hint avatar-status" id="avatar-status" role="status" aria-live="polite">This mode uses an existing 3D model. It does not create a model from a photo.</p>
+              <button type="button" class="text-button" id="avatar-cancel-load" hidden>Cancel loading</button>
             </section>
             <section class="upload-section">
               <div class="field-heading"><label for="motion-input">Motion reference</label><button type="button" class="inline-upload" id="motion-change" hidden>Change video</button></div>
@@ -82,6 +94,14 @@
             <p class="generate-hint" id="generate-hint">Add both files to continue.</p>
           </form>
 
+          <div class="preview-column">
+          <section id="avatar-preview-panel" class="output-panel avatar-preview-panel" aria-labelledby="avatar-preview-heading" hidden>
+            <div class="panel-heading output-heading"><h2 id="avatar-preview-heading">3D character</h2><span class="format-tag" id="avatar-preview-tag">Live view</span></div>
+            <div class="avatar-viewport" id="avatar-viewport"><canvas id="avatar-canvas" aria-label="3D character preview. Drag to orbit, scroll to zoom." tabindex="0"></canvas><div class="avatar-empty" id="avatar-empty"><p>Your 3D character will appear here.</p><span>Add a rigged GLB or VRM file.</span></div></div>
+            <div class="avatar-view-toolbar"><div class="avatar-view-buttons" role="group" aria-label="Camera view"><button type="button" data-avatar-view="front" aria-pressed="true">Front</button><button type="button" data-avatar-view="side" aria-pressed="false">Side</button><button type="button" data-avatar-view="back" aria-pressed="false">Back</button><button type="button" data-avatar-view="orbit" aria-pressed="false">Orbit</button></div><span>Drag to orbit · scroll to zoom</span></div>
+            <div class="avatar-playback"><button id="avatar-play" type="button" class="secondary-button" disabled aria-label="Play tracked motion">Play</button><input id="avatar-scrubber" type="range" min="0" max="1" value="0" step="0.01" disabled aria-label="Motion preview time"><output id="avatar-time" for="avatar-scrubber">0.0 / 0.0 s</output></div>
+            <p class="avatar-preview-note" id="avatar-preview-note">Animate to track your reference. You can then play or scrub the movement here.</p>
+          </section>
           <section class="output-panel" aria-labelledby="output-heading">
             <div class="panel-heading output-heading"><div><h2 id="output-heading">Preview</h2></div><span class="format-tag" id="preview-format">MP4</span></div>
             <div class="preview-stage" id="preview-stage">
@@ -91,6 +111,7 @@
             </div>
             <div class="preview-footer"><div id="output-caption"><span class="subtle-dot"></span><span>No watermark</span></div><button class="text-button" type="button" id="download-output" disabled><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> Download video</button></div>
           </section>
+          </div>
         </div>
       </section>
 
@@ -104,13 +125,13 @@
       </section>
 
       <section id="engine-view" class="view" aria-labelledby="engine-title" hidden>
-        <div class="page-heading"><div><h1 id="engine-title">About</h1><p>Browser-based 2D motion transfer.</p></div></div>
+        <div class="page-heading"><div><h1 id="engine-title">About</h1><p>Motion transfer in your browser.</p></div></div>
         <div class="engine-grid">
           <div class="engine-main">
-            <section class="settings-card"><div class="settings-card-heading"><div><h2>How it works</h2></div></div><p class="about-description">Flowmotion detects the joints in your character image and tracks the person in your reference video. It moves sections of the image to follow that pose.</p><p class="about-description">All processing happens in your browser. Your images and videos stay on your device. No GPU server or API key is required.</p><p class="about-description">Exports are silent H.264 MP4 videos with no added watermark. The library uses this browser's storage; download a copy of any video you want to keep.</p></section>
-            <section class="settings-card hardware-card"><h2>Limitations</h2><p>This is 2D cutout animation. It cannot create unseen sides of the character, reconstruct hidden limbs, or change facial expressions. Large turns, overlapping limbs and fast movement may look distorted.</p><p>Use a clear, front-facing, full-body character and a reference showing one person. Transparent PNGs give the cleanest edges. Select <strong>Adjust joints</strong> if automatic detection misses the pose.</p><p>MP4, MOV, MKV, AVI, WebM, HEVC/H.265 and other common video formats can be imported. Files your browser cannot play are converted locally to an editing copy of up to 10 seconds. Conversion can take longer for large or high-resolution videos.</p><p>The Reference video background keeps the original person visible behind your character.</p></section>
+            <section class="settings-card"><div class="settings-card-heading"><div><h2>How it works</h2></div></div><p class="about-description">In Image mode, Flowmotion detects the character's joints and moves sections of the image to follow your reference video. In 3D character mode, it applies tracked motion to an existing humanoid GLB or VRM model. You can inspect the model from different angles and choose the camera view for export.</p><p class="about-description">All processing happens in your browser. Your images, models and videos stay on your device. No GPU server or API key is required.</p><p class="about-description">Exports are silent H.264 MP4 videos with no added watermark. The library uses this browser's storage; download a copy of any video you want to keep.</p></section>
+            <section class="settings-card hardware-card"><h2>Limitations</h2><p>Image mode is 2D cutout animation. It cannot create unseen sides of the character, reconstruct hidden limbs, or change facial expressions. Large turns and overlapping limbs may look distorted.</p><p>3D mode requires a rigged humanoid model with embedded textures. It does not generate a 3D model from an image or add a skeleton to a static model. Body tracking estimates motion from one camera; occlusions, fast turns and depth can be inaccurate. Facial expressions and detailed finger motion are not transferred.</p><p>For images, use a clear, front-facing, full-body character. Transparent PNGs give the cleanest edges. Select <strong>Adjust joints</strong> if automatic detection misses the pose. For either mode, use a reference showing one person clearly.</p><p>MP4, MOV, MKV, AVI, WebM, HEVC/H.265 and other common video formats can be imported. Files your browser cannot play are converted locally to an editing copy of up to 10 seconds. Conversion can take longer for large or high-resolution videos.</p><p>The Reference video background is available in Image mode and keeps the original person visible behind your character. 3D mode uses a flat background.</p></section>
           </div>
-          <aside class="setup-sidebar settings-card"><h2>Getting started</h2><ol class="setup-steps"><li><span>1</span><div><h3>Add a character</h3><p>Add a full-body image. Its joints are detected automatically.</p></div></li><li><span>2</span><div><h3>Add a motion reference</h3><p>Choose a video with one person clearly visible.</p></div></li><li><span>3</span><div><h3>Animate and download</h3><p>Keep this tab visible during export.</p></div></li></ol><p class="engine-fineprint">Chrome or Edge is recommended for video export. Use images and videos you have permission to use.</p><button class="secondary-button" id="about-create" type="button">Back to editor <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></aside>
+          <aside class="setup-sidebar settings-card"><h2>Getting started</h2><ol class="setup-steps"><li><span>1</span><div><h3>Add a character</h3><p>Choose Image for a full-body picture, or 3D character for a rigged GLB or VRM.</p></div></li><li><span>2</span><div><h3>Add a motion reference</h3><p>Choose a video with one person clearly visible.</p></div></li><li><span>3</span><div><h3>Animate and download</h3><p>Keep this tab visible during export.</p></div></li></ol><p class="engine-fineprint">Chrome or Edge is recommended for video export. Use images, models and videos you have permission to use.</p><button class="secondary-button" id="about-create" type="button">Back to editor <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></aside>
         </div>
       </section>
     </main>

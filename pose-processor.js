@@ -2,6 +2,46 @@
 import { assessPose, cropFromAlpha, cropFromPose, projectLandmarks, projectMask, createPoseSmoother, alignedInferenceSize, validateSegmentationMask } from './pose-quality.js';
 const ASSETS = new URL('./vendor/mediapipe/', import.meta.url);
 
+/** World landmarks are meters relative to the hip center, not image UVs.
+ * Filter xyz together and never replace an occluded joint with an unreliable
+ * coordinate. Its confidence fades while its last observed position is held. */
+export function createWorldPoseSmoother({ minConfidence = .45, holdSeconds = .3 } = {}) {
+  let previous, lastTime, reliableTimes = [];
+  const clamp = value => Math.max(0, Math.min(1, value));
+  return {
+    reset() { previous = undefined; lastTime = undefined; reliableTimes = []; },
+    update(points, time, imagePoints) {
+      if (!Array.isArray(points) || points.length !== 33 || !Number.isFinite(time)
+        || !points.every(p => p && [p.x, p.y, p.z].every(Number.isFinite))) return null;
+      const restart = !previous || time <= lastTime || time - lastTime > .5;
+      const dt = restart ? 0 : time - lastTime;
+      if (restart) reliableTimes = [];
+      const next = points.map((point, index) => {
+        const visibility = Number.isFinite(point.visibility) ? point.visibility : (imagePoints?.[index]?.visibility ?? 0);
+        const presence = Number.isFinite(point.presence) ? point.presence : (imagePoints?.[index]?.presence ?? 1);
+        const confidence = clamp(Math.min(visibility, presence));
+        if (confidence < minConfidence) {
+          const age = time - reliableTimes[index];
+          const retained = !restart && Number.isFinite(age);
+          return { ...point, ...(retained ? { x: previous[index].x, y: previous[index].y, z: previous[index].z } : {}),
+            visibility, presence, held: retained && age <= holdSeconds,
+            motionConfidence: retained ? clamp(1 - Math.max(0, age - holdSeconds) / .35) : 0 };
+        }
+        const reusable = !restart && time - reliableTimes[index] <= holdSeconds;
+        reliableTimes[index] = time;
+        if (!reusable) return { ...point, visibility, presence, held: false, motionConfidence: confidence };
+        const speed = Math.hypot(point.x - previous[index].x, point.y - previous[index].y, point.z - previous[index].z) / Math.max(.001, dt);
+        const alpha = Math.max(.25, Math.min(.98, 1 - Math.exp(-dt / (.055 / (1 + speed * 3)))));
+        return { ...point, x: previous[index].x + (point.x - previous[index].x) * alpha,
+          y: previous[index].y + (point.y - previous[index].y) * alpha,
+          z: previous[index].z + (point.z - previous[index].z) * alpha,
+          visibility, presence, held: false, motionConfidence: confidence };
+      });
+      previous = next; lastTime = time; return next;
+    },
+  };
+}
+
 export function poseError(message, code, cause) {
   const error = new Error(message, cause ? { cause } : undefined); error.code = code; return error;
 }
@@ -41,6 +81,10 @@ function detect(task, image, copyMask, timestamp) {
     const pose = result.landmarks[0];
     if (!pose || pose.length !== 33 || !pose.every(point => Number.isFinite(point.x) && Number.isFinite(point.y))) return;
     output = { landmarks: pose.map(point => ({ ...point })) };
+    const world = result.worldLandmarks?.[0];
+    if (world?.length === 33 && world.every(point => [point.x, point.y, point.z].every(Number.isFinite))) {
+      output.worldLandmarks = world.map(point => ({ ...point }));
+    }
     const mask = copyMask && result.segmentationMasks?.[0];
     // Copy borrowed masks before the callback returns. All IMAGE inputs have
     // aligned widths to avoid the vendored native float-mask row-copy bug.
@@ -85,6 +129,7 @@ export async function createPoseProcessor({ delegate = 'CPU', onProgress } = {})
     throw poseError('The pose engine could not initialize.', delegate === 'GPU' ? 'GPU_INIT_FAILED' : 'MODEL_LOAD_FAILED', error);
   }
   let smoother = createPoseSmoother();
+  let worldSmoother = createWorldPoseSmoother();
   let lastVideoTime = -1;
   const assertOpen = () => { if (closed) throw poseError('The pose engine is closed.', 'POSE_ENGINE_CLOSED'); };
   report('loading', 1, 'Pose engine ready.');
@@ -119,7 +164,7 @@ export async function createPoseProcessor({ delegate = 'CPU', onProgress } = {})
     },
     async beginVideo() {
       assertOpen();
-      smoother = createPoseSmoother(); lastVideoTime = -1;
+      smoother = createPoseSmoother(); worldSmoother = createWorldPoseSmoother(); lastVideoTime = -1;
       if (videoPrepared) { videoPrepared = false; return; }
       videoTask?.close(); videoTask = undefined;
       const created = await createTask('VIDEO');
@@ -135,9 +180,10 @@ export async function createPoseProcessor({ delegate = 'CPU', onProgress } = {})
       const quality = assessPose(pose.landmarks);
       if (quality.coreConfidence < .35) return null;
       const landmarks = smoother.update(pose.landmarks, time);
-      return landmarks ? { landmarks, confidence: quality.score, heldJoints: landmarks.filter(point => point.held).length } : null;
+      const worldLandmarks = worldSmoother.update(pose.worldLandmarks, time, pose.landmarks);
+      return landmarks ? { landmarks, ...(worldLandmarks ? { worldLandmarks } : {}), confidence: quality.score, heldJoints: landmarks.filter(point => point.held).length } : null;
     },
-    endVideo() { videoTask?.close(); videoTask = undefined; videoPrepared = false; smoother.reset(); lastVideoTime = -1; },
+    endVideo() { videoTask?.close(); videoTask = undefined; videoPrepared = false; smoother.reset(); worldSmoother.reset(); lastVideoTime = -1; },
     close() { if (closed) return; closed = true; imageTask?.close(); videoTask?.close(); videoTask = undefined; },
   };
 }
