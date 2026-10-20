@@ -58,7 +58,7 @@
                 <div class="drop-idle" id="character-idle"><div class="upload-icon"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></div><p>Drop an image here</p><span>or <button class="inline-upload" type="button" id="character-choose">browse files</button></span><small>PNG, JPG, WebP · up to 20 MB</small></div>
                 <div class="upload-preview" id="character-preview" hidden><img id="character-image" alt="Character image"><div class="upload-file-bar"><span id="character-name"></span><button type="button" class="icon-button" id="character-remove" aria-label="Remove character image"><svg class="icon"><use href="#i-close"/></svg></button></div></div>
               </div>
-              <p class="field-hint">Use a full-body image. Transparent PNG works best. <button type="button" class="inline-upload" id="adjust-rig" disabled>Adjust joints</button></p>
+              <p class="field-hint">Use a full-body image. Transparent PNG works best. <button type="button" class="inline-upload" id="adjust-rig" disabled>Adjust joints</button> <button type="button" class="inline-upload" id="detect-rig" hidden>Detect again</button></p><p class="field-hint rig-status" id="rig-status" role="status" aria-live="polite">Joints are detected when you add an image.</p>
             </section>
             <section class="upload-section">
               <div class="field-heading"><label for="motion-input">Motion reference</label></div>
@@ -75,7 +75,7 @@
                 <fieldset><legend>Resolution</legend><div class="segmented-control"><label><input type="radio" name="resolution" value="480" checked><span>480p</span></label><label><input type="radio" name="resolution" value="720"><span>720p</span></label></div></fieldset>
                 <fieldset><legend>Duration</legend><div class="segmented-control"><label><input type="radio" name="duration" value="3" checked><span>3 sec</span></label><label><input type="radio" name="duration" value="5"><span>5 sec</span></label><label><input type="radio" name="duration" value="10"><span>10 sec</span></label></div></fieldset>
               </div>
-              <div class="background-setting"><label class="form-label" for="background">Background</label><select id="background"><option value="dark">Dark</option><option value="light">Light</option><option value="green">Green screen</option><option value="reference">Reference video</option></select><p class="field-hint" id="background-hint">Silent WebM · 2D cutout animation</p></div>
+              <div class="background-setting"><label class="form-label" for="background">Background</label><select id="background"><option value="dark">Dark</option><option value="light">Light</option><option value="green">Green screen</option><option value="reference">Reference video</option></select><p class="field-hint" id="background-hint">Silent MP4 · H.264</p></div>
             </div>
             <p id="form-error" class="inline-error" role="alert" hidden></p>
             <button id="generate-button" type="submit" class="generate-button" disabled><span>Animate</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
@@ -83,7 +83,7 @@
           </form>
 
           <section class="output-panel" aria-labelledby="output-heading">
-            <div class="panel-heading output-heading"><div><h2 id="output-heading">Preview</h2></div><span class="format-tag" id="preview-format">WebM</span></div>
+            <div class="panel-heading output-heading"><div><h2 id="output-heading">Preview</h2></div><span class="format-tag" id="preview-format">MP4</span></div>
             <div class="preview-stage" id="preview-stage">
               <div class="empty-stage" id="empty-stage"><div class="empty-preview-icon"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg></div><h3>Your video will appear here</h3><p>Add your files, then animate.</p></div>
               <div id="job-state" class="job-state" role="status" aria-live="polite" hidden><span id="job-state-eyebrow" hidden></span><h3 id="job-state-title">Loading pose model</h3><p id="job-state-description">Preparing the browser motion tracker.</p><div class="progress-track"><div id="job-progress"></div></div><button id="cancel-job" type="button" class="secondary-button">Cancel</button></div>
@@ -107,10 +107,10 @@
         <div class="page-heading"><div><h1 id="engine-title">About</h1><p>Browser-based 2D motion transfer.</p></div></div>
         <div class="engine-grid">
           <div class="engine-main">
-            <section class="settings-card"><div class="settings-card-heading"><div><h2>How it works</h2></div></div><p class="about-description">Flowmotion detects the joints in your character image and tracks the person in your reference video. It moves sections of the image to follow that pose.</p><p class="about-description">All processing happens in your browser. Your images and videos stay on your device. No GPU server or API key is required.</p><p class="about-description">Exports are silent videos with no added watermark. The library uses this browser's storage; download a copy of any video you want to keep.</p></section>
+            <section class="settings-card"><div class="settings-card-heading"><div><h2>How it works</h2></div></div><p class="about-description">Flowmotion detects the joints in your character image and tracks the person in your reference video. It moves sections of the image to follow that pose.</p><p class="about-description">All processing happens in your browser. Your images and videos stay on your device. No GPU server or API key is required.</p><p class="about-description">Exports are silent H.264 MP4 videos with no added watermark. The library uses this browser's storage; download a copy of any video you want to keep.</p></section>
             <section class="settings-card hardware-card"><h2>Limitations</h2><p>This is 2D cutout animation. It cannot create unseen sides of the character, reconstruct hidden limbs, or change facial expressions. Large turns, overlapping limbs and fast movement may look distorted.</p><p>Use a clear, front-facing, full-body character and a reference showing one person. Transparent PNGs give the cleanest edges. Select <strong>Adjust joints</strong> if automatic detection misses the pose.</p><p>The Reference video background keeps the original person visible behind your character.</p></section>
           </div>
-          <aside class="setup-sidebar settings-card"><h2>Getting started</h2><ol class="setup-steps"><li><span>1</span><div><h3>Add a character</h3><p>Choose a full-body image. Adjust its joints if needed.</p></div></li><li><span>2</span><div><h3>Add a motion reference</h3><p>Choose a video with one person clearly visible.</p></div></li><li><span>3</span><div><h3>Animate and download</h3><p>Keep this tab visible during export.</p></div></li></ol><p class="engine-fineprint">Chrome or Edge is recommended for video export. Use images and videos you have permission to use.</p><button class="secondary-button" id="about-create" type="button">Back to editor <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></aside>
+          <aside class="setup-sidebar settings-card"><h2>Getting started</h2><ol class="setup-steps"><li><span>1</span><div><h3>Add a character</h3><p>Add a full-body image. Its joints are detected automatically.</p></div></li><li><span>2</span><div><h3>Add a motion reference</h3><p>Choose a video with one person clearly visible.</p></div></li><li><span>3</span><div><h3>Animate and download</h3><p>Keep this tab visible during export.</p></div></li></ol><p class="engine-fineprint">Chrome or Edge is recommended for video export. Use images and videos you have permission to use.</p><button class="secondary-button" id="about-create" type="button">Back to editor <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></aside>
         </div>
       </section>
     </main>
@@ -120,7 +120,7 @@
     <div class="rig-dialog-header"><div><h2>Adjust joints</h2></div><button type="button" id="close-rig" class="icon-button" aria-label="Close joint editor"><svg class="icon"><use href="#i-close"/></svg></button></div>
     <p id="rig-instructions">Drag each point onto its joint. The center point marks the face.</p>
     <div class="rig-editor-layout"><div class="rig-canvas-wrap"><canvas id="rig-canvas" aria-label="Character joint editor"></canvas></div><div class="rig-joints-panel"><label class="form-label" for="joint-select">Selected joint</label><select id="joint-select"></select><p class="field-hint">Drag a point or use these controls. Arrow keys move the selected joint.</p><label class="form-label" for="joint-x">Horizontal position</label><input id="joint-x" type="range" min="0" max="100" step="0.1"><label class="form-label" for="joint-y">Vertical position</label><input id="joint-y" type="range" min="0" max="100" step="0.1"><p class="rig-key"><span></span> Left <span></span> Right</p><p class="field-hint">Left and right refer to the character's own sides.</p></div></div>
-    <div class="rig-dialog-footer"><button type="button" id="reset-rig" class="text-button">Reset joints</button><button type="button" id="save-rig" class="primary-button">Save joints <svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></button></div>
+    <div class="rig-dialog-footer"><button type="button" id="reset-rig" class="text-button">Reset to detected pose</button><button type="button" id="save-rig" class="primary-button">Save joints <svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></button></div>
   </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </body>

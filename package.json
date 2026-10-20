@@ -3,5 +3,5 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "scripts": {"test": "node --test test/puppet.test.mjs"}
+  "scripts": {"test": "node --test test/*.test.mjs"}
 }

@@ -6,17 +6,17 @@ Create a 2D character animation from an image and a motion reference. Images and
 
 Upload the repository contents to a static web host. Use the repository root as the publish directory, with `index.html` as the entry point. Leave the build command empty; no package installation or build step is needed.
 
-Keep `vendor/mediapipe/` alongside the application files. It contains the pose model and browser runtime. Serve the site over HTTP or HTTPS rather than opening `index.html` directly from disk. HTTPS and a current Chrome or Edge browser are recommended for video export.
+Keep `vendor/` alongside the application files. It contains the pose model, browser runtime and MP4 writer. Serve the site over HTTPS (or localhost for development) rather than opening `index.html` directly from disk. MP4 export requires a browser with WebCodecs H.264 encoding support, such as a current Chrome or Edge browser.
 
 ## Usage
 
-1. Add a full-body character image. A transparent PNG works best.
+1. Add a full-body character image. Joints are detected automatically; a transparent PNG works best.
 2. Add a video with one person clearly visible.
-3. Use **Adjust joints** if the character's pose needs correction.
+3. Review any uncertain joints in **Adjust joints**. **Detect again** retries detection, and **Reset to detected pose** restores the automatic placement.
 4. Choose the duration, resolution and background, then select **Animate**.
 5. Keep the tab visible during export, then download the video.
 
-Chrome and Edge export silent WebM videos. The library saves videos in this browser's storage; download a copy before clearing browser data.
+New exports are silent H.264 MP4 videos at 24 frames per second, with no watermark. If the browser cannot encode H.264, the app explains the problem instead of changing the file extension on another format. The library saves videos in this browser's storage; download a copy before clearing browser data. Older WebM exports keep their original format.
 
 ## Limits
 
@@ -26,4 +26,8 @@ The **Reference video** background keeps the original video, including its perso
 
 ## Dependencies
 
-Motion tracking uses [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) and Pose Landmarker Lite. The bundled runtime, model sources and notices are in `vendor/mediapipe/`. See its [license](vendor/mediapipe/LICENSE) and [upstream notices](vendor/mediapipe/NOTICE.md).
+Motion tracking uses [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) and Pose Landmarker Full. Image detection refines the subject crop where useful and flags low-confidence joints. Video tracking uses temporal tracking and confidence-aware smoothing. See the [license](vendor/mediapipe/LICENSE) and [upstream notices](vendor/mediapipe/NOTICE.md).
+
+MP4 files are written with [Mediabunny](https://github.com/Vanilagy/mediabunny) and the browser's H.264 encoder. See its [license](vendor/mediabunny/LICENSE) and [upstream notices](vendor/mediabunny/NOTICE.md).
+
+Run `npm test` for the geometry, tracking-quality and export-lifecycle checks. The pages in `test/` also exercise the real browser model and encoder when served from the same origin as the app.

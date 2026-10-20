@@ -292,3 +292,8 @@ select { width: 100%; padding: 8px 10px; border: 1px solid #343434; border-radiu
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
 
+
+.rig-status { min-height: 1.5em; margin-top: 7px; }
+.rig-status[data-state="ready"] { color: #bdccbb; }
+.rig-status[data-state="review"] { color: #dfbc77; }
+.rig-status[data-state="error"] { color: #dfb3a9; }

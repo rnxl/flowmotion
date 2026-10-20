@@ -1,5 +1,6 @@
 import {createPoseTracker} from './pose-tracker.js';
 import {defaultRig, drawPuppet, interpolatePose} from './puppet.js';
+import {encodeCanvasMp4, seekVideoFrame} from './mp4-export.js';
 export {defaultRig};
 
 function report(callback, phase, progress, message) {
@@ -53,7 +54,7 @@ export function createMotionEngine({onProgress}={}) {
     if(!loading) loading=createPoseTracker({onProgress}).then(value=>(tracker=value)).catch(error=>{loading=null;throw error;});
     return loading;
   }
-  async function rigImage(image) { const t=await load(); return t.rigImage(image); }
+  async function rigImage(image,options={}) { const t=await load(); return t.rigImage(image,{...options,onProgress:options.onProgress||onProgress}); }
   async function traceVideo(video,options={}) { const t=await load(); return t.traceVideo(video,{...options,onProgress:options.onProgress||onProgress}); }
   function renderFrame(ctx,{image,rig,pose,width,height,background='dark',video,cutout}) {
     ctx.clearRect(0,0,width,height);
@@ -61,58 +62,37 @@ export function createMotionEngine({onProgress}={}) {
     if(background==='reference' && video?.readyState>=2)cover(ctx,video,width,height);
     drawPuppet(ctx,{image,cutout,rig:normalizedRig(rig).landmarks,pose,width,height});
   }
-  async function exportVideo({image,rig,video,track,width=854,height=480,background='dark',onProgress:progress,signal}) {
+  async function exportVideo({image,rig,video,track,width=854,height=480,fps=24,background='dark',onProgress:progress,signal}) {
     const cb=progress||onProgress;
-    if(!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) throw new Error('This browser cannot export canvas video. Use a current Chrome or Edge browser.');
+    if(signal?.aborted)throw new DOMException('Export cancelled','AbortError');
     if (!track?.frames?.length) throw new Error('Track a reference video before exporting.');
-    const mimeType=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm','video/mp4'].find(t=>MediaRecorder.isTypeSupported(t));
-    if(!mimeType)throw new Error('Your browser has no supported video encoder. Try Chrome or Edge.');
+    if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0)throw new Error('Choose a valid output resolution.');
     width=Math.max(2,Math.round(width/2)*2);height=Math.max(2,Math.round(height/2)*2);
     const output=canvas(width,height),ctx=output.getContext('2d',{alpha:false}),cutout=prepareCutout(image,normalizedRig(rig));
+    if(!ctx)throw new Error('This browser could not create a drawing canvas.');
     const duration=Math.min(track.duration,Number.isFinite(video.duration)?video.duration:track.duration);
     if(!(duration>0))throw new Error('The reference video has no usable duration.');
-    const originalMuted=video.muted,originalTime=video.currentTime,originalRate=video.playbackRate;
-    let stream,recorder,timer,visibilityHandler,abortHandler;
-    const chunks=[];
-    const restore=()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',visibilityHandler);signal?.removeEventListener('abort',abortHandler);stream?.getTracks().forEach(t=>t.stop());video.pause();video.muted=originalMuted;video.playbackRate=originalRate;video.currentTime=Math.min(originalTime,video.duration||0);};
+    const originalMuted=video.muted,originalTime=video.currentTime,originalRate=video.playbackRate,originalPaused=video.paused;
     try {
-      report(cb,'exporting',0,'Rendering your animation. Keep this tab open.');
       video.pause();video.muted=true;video.playbackRate=1;
-      if(video.currentTime!==0)await new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('The video could not seek to its start.')),10000);video.addEventListener('seeked',()=>{clearTimeout(timeout);resolve();},{once:true});video.currentTime=0;});
-      renderFrame(ctx,{image,rig,pose:poseAt(track,0),width,height,background,video,cutout});
-      stream=output.captureStream(24);
-      recorder=new MediaRecorder(stream,{mimeType,videoBitsPerSecond:height>=720?5_000_000:3_000_000});
-      return await new Promise((resolve,reject)=>{
-        let finished=false,errorValue;
-        const stop=(error)=>{if(finished)return;finished=true;errorValue=error;clearTimeout(timer);video.pause();if(recorder.state!=='inactive')recorder.stop();else{restore();reject(error||new Error('Video recording did not start.'));}};
-        visibilityHandler=()=>{if(document.hidden)stop(new Error('Export paused because this tab was hidden. Keep the app visible and try again.'));};
-        abortHandler=()=>stop(new DOMException('Export cancelled','AbortError'));
-        document.addEventListener('visibilitychange',visibilityHandler);signal?.addEventListener('abort',abortHandler,{once:true});
-        recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
-        recorder.onerror=e=>stop(e.error||new Error('The browser could not encode this video.'));
-        recorder.onstop=()=>{
-          restore();
-          if(errorValue){reject(errorValue);return;}
-          const blob=new Blob(chunks,{type:mimeType});
-          if(!blob.size){reject(new Error('The browser produced an empty video. Please try again.'));return;}
-          report(cb,'complete',1,'Your animation is ready.');resolve({blob,url:URL.createObjectURL(blob),mimeType,width,height,duration});
-        };
-        if(signal?.aborted){restore();reject(new DOMException('Export cancelled','AbortError'));return;}
-        recorder.start(250);
-        let lastMediaTime=0,lastProgressAt=performance.now();
-        const render=()=>{
-          if(finished)return;
-          const time=Math.min(video.currentTime,duration);
-          if(time>lastMediaTime+.001){lastMediaTime=time;lastProgressAt=performance.now();}
-          if(performance.now()-lastProgressAt>10000){stop(new Error('Video playback stalled. Try a shorter MP4 or WebM clip.'));return;}
+      const encoded=await encodeCanvasMp4({
+        canvas:output,duration,fps,signal,bitrate:height>=720?5_000_000:3_000_000,
+        onProgress:(fraction,message)=>report(cb,'exporting',fraction,message),
+        renderFrame:async(time)=>{
+          // Flat backgrounds need no source playback. A reference background is
+          // decoded at each output timestamp, keeping it aligned with the pose.
+          if(background==='reference')await seekVideoFrame(video,time,signal);
           renderFrame(ctx,{image,rig,pose:poseAt(track,time),width,height,background,video,cutout});
-          report(cb,'exporting',time/duration,'Rendering your animation. Keep this tab open.');
-          if(time>=duration || (video.ended && time>.1)){stop();return;}
-          timer=setTimeout(render,1000/24);
-        };
-        video.play().then(render).catch(error=>stop(new Error('The reference video could not play: '+error.message)));
+        },
       });
-    } catch(error){restore();throw error;}
+      const result={...encoded,url:URL.createObjectURL(encoded.blob),width,height};
+      report(cb,'complete',1,'Your MP4 animation is ready.');
+      return result;
+    } finally {
+      video.pause();video.muted=originalMuted;video.playbackRate=originalRate;
+      try { video.currentTime=Math.min(originalTime,Number.isFinite(video.duration)?video.duration:originalTime); } catch { /* The source may have been unloaded during cancellation. */ }
+      if(!originalPaused)video.play().catch(()=>{});
+    }
   }
   return {load,rigImage,traceVideo,renderFrame,exportVideo,close(){tracker?.close();tracker=null;loading=null;}};
 }
