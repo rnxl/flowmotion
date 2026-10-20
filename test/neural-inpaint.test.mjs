@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {makeInpaintTensors,mergeInpaintOutput,validateInpaintInput} from '../neural-inpaint-data.js';
-import {loadNeuralModel,verifyModelBytes} from '../neural-model.js';
+import {LAMA_MODEL,ORT_BASE,ORT_VERSION,loadNeuralModel,verifyModelBytes} from '../neural-model.js';
 import {createNeuralInpainter} from '../neural-inpaint.js';
 const area=512*512;
 const input=()=>({width:512,height:512,pixels:new Uint8ClampedArray(area*4).fill(35),mask:new Uint8Array(area)});
@@ -55,6 +56,33 @@ test('failed integrity is never cached and storage denial does not prevent verif
   assert.equal(puts,0);
   const result=await loadNeuralModel({model,cacheStorage,fetchImpl:async()=>new Response(bytes)});
   assert.equal(result.cacheStored,false);assert.deepEqual(result.bytes,bytes);
+});
+test('unreadable cache is replaced and oversized network streams are cancelled',async()=>{
+  const {bytes,model}=await smallModel();let deletes=0,cancelled=false;
+  const cacheStorage={open:async()=>({match:async()=>({arrayBuffer:async()=>{throw new Error('Cache read failure');}}),delete:async()=>{deletes++;},put:async()=>{}})};
+  const recovered=await loadNeuralModel({model,cacheStorage,fetchImpl:async()=>new Response(bytes)});
+  assert.deepEqual(recovered.bytes,bytes);assert.equal(deletes,1);
+  const stream=new ReadableStream({start(controller){controller.enqueue(new Uint8Array(bytes.length+1));},cancel(){cancelled=true;}});
+  await assert.rejects(loadNeuralModel({model,cacheStorage:null,fetchImpl:async()=>new Response(stream)}),{code:'NEURAL_MODEL_INTEGRITY'});
+  assert.equal(cancelled,true);
+});
+test('pinned native WebGPU runtime uses its matching asyncify loader and wasm asset',async()=>{
+  const manifest=JSON.parse(await readFile(new URL('../vendor/neural/manifest.json',import.meta.url),'utf8'));
+  const worker=await readFile(new URL('../neural-inpaint-worker.js',import.meta.url),'utf8');
+  assert.equal(manifest.runtimeVersion,ORT_VERSION);
+  const files=manifest.runtimeAssets.map(asset=>asset.file);
+  assert.deepEqual(files,['ort.webgpu.min.mjs','ort-wasm-simd-threaded.asyncify.mjs','ort-wasm-simd-threaded.asyncify.wasm']);
+  for(const asset of manifest.runtimeAssets){
+    assert.equal(asset.url,ORT_BASE+asset.file);assert.match(asset.sha256,/^[a-f0-9]{64}$/);assert.ok(asset.bytes>0);
+    assert.ok(worker.includes("ORT_BASE+'"+asset.file+"'"),`Worker loads the recorded ${asset.file}`);
+  }
+  assert.doesNotMatch(worker,/ort-wasm[^'"]*\.jsep/);
+  assert.equal(manifest.model.url,LAMA_MODEL.url);assert.equal(manifest.model.sha256,LAMA_MODEL.sha256);assert.equal(manifest.model.bytes,LAMA_MODEL.bytes);
+  for(const file of manifest.licenseFiles){
+    const content=await readFile(new URL('../vendor/neural/'+file.file,import.meta.url));
+    const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',content)),value=>value.toString(16).padStart(2,'0')).join('');
+    assert.equal(actual,file.sha256,`${file.file} is recorded accurately`);
+  }
 });
 
 function mockWorker(t,{holdInit=false,holdInference=false}={}){
