@@ -1,6 +1,5 @@
 /**
- * A small Canvas 2D texture puppet. This is geometric image animation: it does
- * not invent the back of a person or synthesize new video frames with AI.
+ * Canvas 2D texture mapping for an articulated character cutout.
  * Landmark indices follow MediaPipe's 33-point pose layout; x/y are normalized.
  */
 
