@@ -37,6 +37,12 @@
       "url": "https://cdn.jsdelivr.net/npm/three@0.180.0/LICENSE",
       "originalSHA256": "bfe119ea4fd413f5f7ca3fcd63adb0c4a073ed39daa2fe7d3e6b769e21272601",
       "sha256": "bfe119ea4fd413f5f7ca3fcd63adb0c4a073ed39daa2fe7d3e6b769e21272601"
+    },
+    {
+      "file": "addons/exporters/GLTFExporter.js",
+      "url": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/exporters/GLTFExporter.js",
+      "originalSHA256": "e7c29444454eb321b39e4c8b3062944f4fd5299a0e7483e9cb8c0594cdec829f",
+      "sha256": "6608b74569f2da4e09bf24971f4aa654f9ff35654aa1a489e880b18d008a7b7f"
     }
   ]
 }
