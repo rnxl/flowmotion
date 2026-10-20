@@ -1,0 +1,44 @@
+{
+  "model": {
+    "file": "lama_fp32.onnx",
+    "revision": "c3c0c9e468934d62e79c329e35d82dd09ff8c444",
+    "bytes": 208044816,
+    "sha256": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+    "url": "https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx"
+  },
+  "runtimeVersion": "1.26.0",
+  "runtimeAssets": [
+    {
+      "file": "ort.webgpu.min.mjs",
+      "url": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/ort.webgpu.min.mjs",
+      "bytes": 67191,
+      "sha256": "2f68c908217ea48ff5b4c10e438a352844c6fb4b4a22a16b4b90f85f2ee3a38a"
+    },
+    {
+      "file": "ort-wasm-simd-threaded.asyncify.mjs",
+      "url": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/ort-wasm-simd-threaded.asyncify.mjs",
+      "bytes": 47389,
+      "sha256": "8c66e9204e20b27147694b86d303764e085838218d6ecb45004b87f2b8b5d474"
+    },
+    {
+      "file": "ort-wasm-simd-threaded.asyncify.wasm",
+      "url": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/ort-wasm-simd-threaded.asyncify.wasm",
+      "bytes": 23678474,
+      "sha256": "66fe6d69b8835a9af0cde19533bafb09c71418bccf7c095d8c3c78f5800b01e8"
+    }
+  ],
+  "licenseFiles": [
+    {
+      "file": "LaMa-LICENSE",
+      "sha256": "4ceeeac5a802e86c413c22b16cce8e9a22027b0250c97e6f8ac97c14cf0542c0"
+    },
+    {
+      "file": "ORT-LICENSE",
+      "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+    },
+    {
+      "file": "ORT-ThirdPartyNotices.txt",
+      "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2"
+    }
+  ]
+}
