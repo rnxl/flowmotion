@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Flowmotion MP4 export checks</title>
+<style>body{font:16px system-ui;background:#15151b;color:#eee;padding:28px}button,a{padding:12px;margin:8px}canvas,video{width:320px;border:1px solid #777}pre{white-space:pre-wrap}</style>
+<h1>MP4 export checks</h1><p>Checks real H.264 encoding, container metadata, frame timing, silent output, and cancellation.</p>
+<button id="run">Run MP4 checks</button><pre id="log">Ready</pre><canvas id="canvas" width="320" height="240"></canvas><video id="video" controls muted></video><a id="download" hidden download="flowmotion-mp4-qa.mp4">Download test MP4</a>
+<script type="module">
+import { encodeCanvasMp4 } from '../mp4-export.js';
+import { Input, BlobSource, MP4, EncodedPacketSink } from '../vendor/mediabunny/mediabunny.min.mjs';
+const canvas=document.querySelector('#canvas'),ctx=canvas.getContext('2d'),log=document.querySelector('#log'),button=document.querySelector('#run');
+function assert(condition,message){if(!condition)throw new Error(message);}
+function draw(time){ctx.fillStyle='#271f46';ctx.fillRect(0,0,320,240);ctx.fillStyle='#c6ff69';ctx.fillRect(20+time*180,60,80,80);ctx.fillStyle='white';ctx.font='24px sans-serif';ctx.fillText(time.toFixed(3)+' seconds',20,200);}
+button.onclick=async()=>{
+  button.disabled=true;
+  const checks=[];
+  try{
+    for(const duration of [1,.73]){
+      const result=await encodeCanvasMp4({canvas,duration,fps:24,renderFrame:draw,onProgress:(p,m)=>{log.textContent=m;}});
+      const input=new Input({source:new BlobSource(result.blob),formats:[MP4]});
+      try{
+        const track=await input.getPrimaryVideoTrack(),codec=await track.getCodec(),actualDuration=await input.computeDuration();
+        const packets=[];for await(const packet of new EncodedPacketSink(track).packets())packets.push(packet);
+        assert(codec==='avc','Output is not H.264');
+        assert((await input.getAudioTracks()).length===0,'Unexpected audio track');
+        assert(Math.abs(actualDuration-duration)<.00002,'Incorrect file duration: '+actualDuration);
+        assert(packets.length===Math.ceil(duration*24),'Incorrect frame count: '+packets.length);
+        [...packets].sort((a,b)=>a.timestamp-b.timestamp).forEach((packet,index)=>assert(Math.abs(packet.timestamp-index/24)<.00002,'Incorrect frame timestamp '+index));
+        checks.push({duration,actualDuration,frames:packets.length,codec:await track.getCodecParameterString(),mimeType:result.mimeType,bytes:result.blob.size,silent:true});
+      }finally{input.dispose();}
+      if(duration===.73){const url=URL.createObjectURL(result.blob);document.querySelector('#video').src=url;const link=document.querySelector('#download');link.href=url;link.hidden=false;}
+    }
+    const controller=new AbortController();let cancelled=false;
+    try{await encodeCanvasMp4({canvas,duration:3,signal:controller.signal,renderFrame:(time,index)=>{draw(time);if(index===2)controller.abort();}});}catch(error){cancelled=error.name==='AbortError';}
+    assert(cancelled,'Cancellation did not reject with AbortError');
+    checks.push({cancellation:true});
+    log.textContent=JSON.stringify({passed:true,checks},null,2);
+  }catch(error){log.textContent='FAILED '+error.stack;}finally{button.disabled=false;}
+};
+</script></html>

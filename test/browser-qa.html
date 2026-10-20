@@ -1,7 +1,51 @@
-<!doctype html><html><head><meta charset="utf-8"><title>Flowmotion browser tests</title><style>body{background:#111;color:#eee;font:16px system-ui;padding:24px}button,a{padding:12px;margin:8px;background:#ddd;color:#111;border:0;border-radius:8px}img,video,canvas{max-width:30vw;max-height:45vh;object-fit:contain}pre{white-space:pre-wrap}</style></head><body><h1>Flowmotion browser tests</h1><p>Pose tracking and video export test with TensorFlow sample media.</p><button id="run">Run tracking and export</button><button id="render">Render source pose only</button><pre id="log">Ready</pre><img id="source" src="./pose.jpg"><video id="reference" src="./pose_squats.mp4" muted playsinline preload="auto"></video><video id="output" controls playsinline></video><canvas id="still" width="640" height="480"></canvas><a id="download" hidden>Download QA export</a><script type="module">
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Flowmotion browser tests</title>
+<style>body{background:#111;color:#eee;font:16px system-ui;padding:24px}button,a{padding:12px;margin:8px;background:#ddd;color:#111;border:0;border-radius:8px}img,video,canvas{max-width:30vw;max-height:45vh;object-fit:contain}pre{white-space:pre-wrap}</style></head>
+<body><h1>Flowmotion browser tests</h1><p>Full pose tracking, repeated clips, transparent padding and playable H.264 MP4.</p>
+<button id="run">Run tracking and export</button><pre id="log">Ready</pre>
+<img id="source" src="./pose.jpg" alt="Sample pose"><video id="reference" muted playsinline preload="auto"></video>
+<video id="output" controls playsinline></video><canvas id="still" width="640" height="480"></canvas>
+<a id="download" hidden>Download QA export</a>
+<script type="module">
 import {createMotionEngine} from '../engine.js';
-const log=document.querySelector('#log'),source=document.querySelector('#source'),reference=document.querySelector('#reference'),output=document.querySelector('#output');
+import {seekVideoFrame} from '../mp4-export.js';
+const $=s=>document.querySelector(s),log=$('#log'),source=$('#source'),reference=$('#reference'),output=$('#output');
 const engine=createMotionEngine({onProgress:p=>{log.textContent=p.phase+' '+Math.round(p.progress*100)+'% '+p.message}});
-document.querySelector('#render').onclick=async()=>{try{await source.decode();const rig=await engine.rigImage(source);engine.renderFrame(document.querySelector('#still').getContext('2d'),{image:source,rig,pose:rig.landmarks,width:640,height:480,background:'light'});log.textContent='STILL OK '+rig.landmarks.length+' landmarks. Mask '+rig.mask?.width+'x'+rig.mask?.height;}catch(e){log.textContent='ERROR '+e.stack;}};
-document.querySelector('#run').onclick=async()=>{try{document.querySelector('#run').disabled=true;await source.decode();const rig=await engine.rigImage(source);const clip=await fetch(new URL('./pose_squats.mp4',import.meta.url));reference.src=URL.createObjectURL(await clip.blob());const track=await engine.traceVideo(reference,{duration:3,fps:12});const size={width:Math.round(reference.videoWidth/reference.videoHeight*480/2)*2,height:480};const result=await engine.exportVideo({image:source,rig,video:reference,track,...size,background:'dark'});output.src=result.url;const a=document.querySelector('#download');a.href=result.url;a.download='flowmotion-qa.webm';a.hidden=false;log.textContent=JSON.stringify({passed:true,landmarks:rig.landmarks.length,trackedFrames:track.frames.length,duration:track.duration,outputBytes:result.blob.size,mimeType:result.mimeType,...size},null,2);}catch(e){log.textContent='ERROR '+e.stack;}finally{document.querySelector('#run').disabled=false;}};
+const assert=(value,message)=>{if(!value)throw new Error(message);};
+const metadata=video=>new Promise((resolve,reject)=>{video.onloadedmetadata=resolve;video.onerror=()=>reject(new Error('Output cannot be decoded'));});
+$('#run').onclick=async()=>{
+  let referenceUrl;
+  try{
+    $('#run').disabled=true;await source.decode();
+    const rig=await engine.rigImage(source);
+    assert(rig.landmarks.length===33&&rig.mask?.data.length>0,'Image pose or segmentation missing');
+    assert(rig.quality.model==='pose-landmarker-full','Wrong model');
+    engine.renderFrame($('#still').getContext('2d'),{image:source,rig,pose:rig.landmarks,width:640,height:480,background:'light'});
+    const padded=document.createElement('canvas');padded.width=source.naturalWidth*2;padded.height=source.naturalHeight*2;
+    padded.getContext('2d').drawImage(source,source.naturalWidth/2,source.naturalHeight/2);
+    const paddedRig=await engine.rigImage(padded);
+    assert(paddedRig.landmarks.length===33&&paddedRig.mask?.data.length>0,'Transparent padded image not detected');
+    assert(paddedRig.landmarks.slice(11,17).every(p=>p.x>.2&&p.x<.8&&p.y>.2&&p.y<.8),'Padded pose coordinates shifted');
+    const clip=await fetch(new URL('./pose_squats.mp4',import.meta.url));
+    referenceUrl=URL.createObjectURL(await clip.blob());reference.src=referenceUrl;
+    const track=await engine.traceVideo(reference,{duration:3,fps:12});
+    assert(track.frames.length>=30,'Tracking lost too many frames');
+    const repeated=await engine.traceVideo(reference,{duration:.5,fps:12});
+    assert(repeated.frames.length===6,'Repeated tracking did not reset');
+    const size={width:Math.round(reference.videoWidth/reference.videoHeight*480/2)*2,height:480};
+    const result=await engine.exportVideo({image:source,rig,video:reference,track,...size,background:'reference'});
+    const bytes=new Uint8Array(await result.blob.arrayBuffer()),ascii=new TextDecoder('latin1').decode(bytes);
+    assert(result.blob.type==='video/mp4'&&ascii.slice(4,8)==='ftyp'&&ascii.includes('moov')&&ascii.includes('avc1'),'Not H.264 MP4');
+    const ready=metadata(output);output.src=result.url;await ready;
+    assert(Math.abs(output.duration-3)<.05,'Incorrect decoded duration');
+    assert(output.videoWidth===size.width&&output.videoHeight===size.height,'Incorrect decoded dimensions');
+    await seekVideoFrame(output,1.5);
+    const sample=document.createElement('canvas');sample.width=32;sample.height=32;
+    const ctx=sample.getContext('2d',{willReadFrequently:true});ctx.drawImage(output,0,0,32,32);
+    const pixels=ctx.getImageData(0,0,32,32).data;
+    assert(new Set(Array.from(pixels).filter((_,i)=>i%4!==3)).size>20,'Output frame is blank');
+    $('#download').href=result.url;$('#download').download='flowmotion-qa.mp4';$('#download').hidden=false;
+    log.textContent=JSON.stringify({passed:true,model:rig.quality.model,imageQuality:rig.quality,paddedImageQuality:paddedRig.quality,trackedFrames:track.frames.length,trackQuality:track.quality,repeatedFrames:repeated.frames.length,outputBytes:result.blob.size,mimeType:result.mimeType,codec:result.codec,frameCount:result.frameCount,duration:output.duration,...size},null,2);
+  }catch(e){log.textContent='ERROR '+e.stack;}finally{if(referenceUrl)URL.revokeObjectURL(referenceUrl);$('#run').disabled=false;}
+};
 </script></body></html>
