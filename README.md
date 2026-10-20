@@ -30,6 +30,12 @@ Pose inference runs in a background worker where supported. Image segmentation u
 
 Completed tracks are reused for matching clips and settings. Changing the source invalidates the cache. Exports reuse prepared character geometry and bound intermediate image buffers to reduce repeated work and memory usage.
 
+## Animation
+
+Motion is transferred onto the character's own proportions. A single scale is calibrated from the clip, while the torso, limb lengths, hands and feet retain their source shape. The face rotates and moves as one intact texture, so changes in the reference person's head size or shoulder width do not stretch it.
+
+The head and neck are fitted once from the source face landmarks and foreground outline. A short tapered neck joins the collar to the jaw; it does not stretch the face down to the shoulders. All of this runs locally in the browser using the existing pose model and Canvas renderer.
+
 ## Limits
 
 The animation moves sections of the original image. It cannot draw unseen body parts or change facial expressions. Large turns, overlapping limbs and fast movement can cause stretching or visible seams.

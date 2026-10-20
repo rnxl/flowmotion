@@ -1,6 +1,7 @@
 import {createPoseTracker} from './pose-tracker.js';
 import {defaultRig, drawPuppet, interpolatePose, preparePuppet} from './puppet.js';
 import {encodeCanvasMp4, seekVideoFrame} from './mp4-export.js';
+import {createRetargeter} from './retarget.js';
 export {defaultRig};
 
 function report(callback, phase, progress, message) {
@@ -158,11 +159,11 @@ export function createMotionEngine({onProgress}={}) {
   const trackCache=createTrackingCache(async(video,options)=>{const t=await load();abortIfNeeded(options.signal);return t.traceVideo(video,options);});
   async function rigImage(image,options={}) { const t=await load(); return t.rigImage(image,{...options,onProgress:options.onProgress||onProgress}); }
   async function traceVideo(video,options={}) { return trackCache.traceVideo(video,{...options,onProgress:options.onProgress||onProgress}); }
-  function renderFrame(ctx,{image,rig,pose,width,height,background='dark',video,cutout,prepared}) {
+  function renderFrame(ctx,{image,rig,pose,width,height,background='dark',video,cutout,prepared,retargeter}) {
     ctx.clearRect(0,0,width,height);
     ctx.fillStyle=background==='green'?'#00ed72':background==='light'?'#ece9e6':'#17171f'; ctx.fillRect(0,0,width,height);
     if(background==='reference' && video?.readyState>=2)cover(ctx,video,width,height);
-    drawPuppet(ctx,{image,cutout,rig:normalizedRig(rig).landmarks,pose,width,height,prepared});
+    drawPuppet(ctx,{image,cutout,rig:normalizedRig(rig).landmarks,pose,width,height,prepared,retargeter});
   }
   async function exportVideo({image,rig,video,track,width=854,height=480,fps=24,background='dark',onProgress:progress,signal}) {
     const cb=progress||onProgress;
@@ -172,6 +173,7 @@ export function createMotionEngine({onProgress}={}) {
     width=Math.max(2,Math.round(width/2)*2);height=Math.max(2,Math.round(height/2)*2);
     const output=canvas(width,height),ctx=output.getContext('2d',{alpha:false}),cutout=prepareCutout(image,normalizedRig(rig),{maxDimension:Math.max(width,height)*2});
     const prepared=preparePuppet({image,rig:normalizedRig(rig).landmarks,cutout});
+    const retargeter=createRetargeter({rig:normalizedRig(rig).landmarks,sourceWidth:cutout.width,sourceHeight:cutout.height,width,height,track});
     if(!ctx)throw new Error('This browser could not create a drawing canvas.');
     const duration=Math.min(track.duration,Number.isFinite(video.duration)?video.duration:track.duration);
     if(!(duration>0))throw new Error('The reference video has no usable duration.');
@@ -185,7 +187,7 @@ export function createMotionEngine({onProgress}={}) {
           // Flat backgrounds need no source playback. A reference background is
           // decoded at each output timestamp, keeping it aligned with the pose.
           if(background==='reference')await seekVideoFrame(video,time,signal);
-          renderFrame(ctx,{image,rig,pose:poseAt(track,time),width,height,background,video,cutout,prepared});
+          renderFrame(ctx,{image,rig,pose:poseAt(track,time),width,height,background,video,cutout,prepared,retargeter});
         },
       });
       const result={...encoded,url:URL.createObjectURL(encoded.blob),width,height};

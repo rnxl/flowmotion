@@ -2,6 +2,8 @@
  * Canvas 2D texture mapping for an articulated character cutout.
  * Landmark indices follow MediaPipe's 33-point pose layout; x/y are normalized.
  */
+import { createRetargeter } from './retarget.js';
+import { deriveHeadGeometry } from './head-geometry.js';
 
 const EPSILON = 1e-7;
 const DEFAULT_POINTS = [
@@ -26,7 +28,7 @@ export function defaultRig() {
 }
 
 const validPoint = point => point && Number.isFinite(point.x) && Number.isFinite(point.y);
-const visiblePoint = point => validPoint(point) && (!Number.isFinite(point.visibility) || point.visibility > .05);
+const visiblePoint = point => validPoint(point) && (point.held || !Number.isFinite(point.visibility) || point.visibility > .05);
 const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
 const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const multiply = (a, factor) => ({ x: a.x * factor, y: a.y * factor });
@@ -48,14 +50,32 @@ export function poseBounds(landmarks) {
 /** Smooth tracked coordinates, holding the last good point during occlusion. */
 export function interpolatePose(from, to, amount = .5) {
   const t = Number.isFinite(amount) ? Math.max(0, Math.min(1, amount)) : .5;
+  const motionConfidence = point => {
+    if (!validPoint(point)) return 0;
+    if (Number.isFinite(point.motionConfidence)) return Math.max(0,Math.min(1,point.motionConfidence));
+    if (point.held) return 1;
+    return Math.min(Number.isFinite(point.visibility)?point.visibility:1,Number.isFinite(point.presence)?point.presence:1);
+  };
   return DEFAULT_LANDMARKS.map((fallback, index) => {
-    const start = validPoint(from?.[index]) ? from[index] : visiblePoint(to?.[index]) ? to[index] : fallback;
-    const end = visiblePoint(to?.[index]) ? to[index] : start;
+    const fromPoint=validPoint(from?.[index])?from[index]:null,toPoint=validPoint(to?.[index])?to[index]:null;
+    const start=fromPoint||toPoint||fallback,end=toPoint||fromPoint||fallback;
+    const startConfidence=motionConfidence(fromPoint),endConfidence=motionConfidence(toPoint);
+    // A low-confidence observation after a hold expires is not a destination.
+    // Keep the usable coordinates and fade their influence instead of tracing
+    // the bad endpoint while an inherited held flag makes it look reliable.
+    const coordinateStart=startConfidence>=.35?start:endConfidence>=.35?end:start;
+    const coordinateEnd=endConfidence>=.35?end:startConfidence>=.35?start:end;
+    const confidence = name => {
+      const a=fromPoint?(Number.isFinite(fromPoint[name])?fromPoint[name]:1):0,b=toPoint?(Number.isFinite(toPoint[name])?toPoint[name]:1):0;
+      return a+(b-a)*t;
+    };
     return {
-      x: start.x + (end.x - start.x) * t,
-      y: start.y + (end.y - start.y) * t,
-      z: (Number.isFinite(start.z) ? start.z : 0) + ((Number.isFinite(end.z) ? end.z : 0) - (Number.isFinite(start.z) ? start.z : 0)) * t,
-      visibility: Number.isFinite(end.visibility) ? end.visibility : 1,
+      x: coordinateStart.x + (coordinateEnd.x - coordinateStart.x) * t,
+      y: coordinateStart.y + (coordinateEnd.y - coordinateStart.y) * t,
+      z: (Number.isFinite(coordinateStart.z) ? coordinateStart.z : 0) + ((Number.isFinite(coordinateEnd.z) ? coordinateEnd.z : 0) - (Number.isFinite(coordinateStart.z) ? coordinateStart.z : 0)) * t,
+      visibility: confidence('visibility'),presence: confidence('presence'),
+      held: t===0?Boolean(fromPoint?.held):t===1?Boolean(toPoint?.held):Boolean(fromPoint?.held||toPoint?.held),
+      motionConfidence:startConfidence+(endConfidence-startConfidence)*t,
     };
   });
 }
@@ -178,37 +198,59 @@ function torsoQuad(points) {
   ];
 }
 
-function headGeometry(points, shoulderWidth) {
-  const shoulderCenter = midpoint(points[11], points[12]);
-  const center = add(points[0], multiply(subtract(points[0], shoulderCenter), .10));
-  const earWidth = distance(points[7], points[8]);
-  const radiusX = Math.max(shoulderWidth * .27, Math.min(earWidth * .80, shoulderWidth * .45));
-  const radiusY = Math.max(radiusX * 1.30, distance(points[0], shoulderCenter) * .58);
-  let angle = Math.atan2(points[7].y - points[8].y, points[7].x - points[8].x);
-  // Ear landmark order reverses when the person turns their back. Resolve that
-  // 180-degree ambiguity with the neck direction rather than flipping the face
-  // upside down. A real upside-down pose still follows the inverted neck.
-  const neckDirection = subtract(shoulderCenter, points[0]);
-  if (-Math.sin(angle) * neckDirection.x + Math.cos(angle) * neckDirection.y < 0) angle += Math.PI;
-  angle = Math.atan2(Math.sin(angle), Math.cos(angle));
-  return { center, radiusX, radiusY, angle };
+const mapPoint = (matrix, point) => ({x:matrix.a*point.x+matrix.c*point.y+matrix.e,y:matrix.b*point.x+matrix.d*point.y+matrix.f});
+
+/** The face is one rigid texture: never scale its width and height separately. */
+export function rigidHeadTransform(source, target, scale) {
+  if (!validPoint(source?.[0]) || !validPoint(target?.[0]) || !(scale > 0)) return null;
+  const pairs = [[7,8],[2,5],[1,4],[3,6],[9,10]];
+  const pair = pairs.filter(([a,b])=>validPoint(source[a])&&validPoint(source[b])&&validPoint(target[a])&&validPoint(target[b]))
+    .sort(([a,b],[c,d])=>distance(source[c],source[d])-distance(source[a],source[b]))[0];
+  let angle=0;
+  if (pair) {
+    const u=subtract(source[pair[0]],source[pair[1]]),v=subtract(target[pair[0]],target[pair[1]]);
+    if(Math.hypot(u.x,u.y)>EPSILON&&Math.hypot(v.x,v.y)>EPSILON)angle=Math.atan2(u.x*v.y-u.y*v.x,u.x*v.x+u.y*v.y);
+  }
+  const a=Math.cos(angle)*scale,b=Math.sin(angle)*scale,c=-b,d=a;
+  return {a,b,c,d,e:target[0].x-a*source[0].x-c*source[0].y,f:target[0].y-b*source[0].x-d*source[0].y};
 }
 
-function drawHead(ctx, image, from, target, targetShoulderWidth, sourceWidth, sourceHeight) {
-  const to = headGeometry(target, targetShoulderWidth);
-  if (![from.radiusX, from.radiusY, to.radiusX, to.radiusY].every(value => value > EPSILON && Number.isFinite(value))) return false;
-  ctx.save();
-  ctx.translate(to.center.x, to.center.y);
-  ctx.rotate(to.angle);
-  ctx.beginPath();
-  ctx.ellipse(0, 0, to.radiusX, to.radiusY, 0, 0, Math.PI * 2);
-  ctx.clip();
-  ctx.scale(to.radiusX / from.radiusX, to.radiusY / from.radiusY);
-  ctx.rotate(-from.angle);
-  ctx.translate(-from.center.x, -from.center.y);
-  ctx.drawImage(image, 0, 0, sourceWidth, sourceHeight);
-  ctx.restore();
-  return true;
+function headContour(head) {
+  const local=head.contour?.length>=3?head.contour:Array.from({length:40},(_,i)=>({x:Math.cos(i*Math.PI/20)*head.radiusX,y:Math.sin(i*Math.PI/20)*head.radiusY}));
+  const cos=Math.cos(head.angle),sin=Math.sin(head.angle);
+  return local.map(p=>({x:head.center.x+p.x*cos-p.y*sin,y:head.center.y+p.x*sin+p.y*cos}));
+}
+
+function drawHead(ctx,image,head,matrix,sourceWidth,sourceHeight) {
+  if(!head||!matrix)return false;
+  const outline=headContour(head).map(point=>mapPoint(matrix,point));
+  ctx.save();ctx.beginPath();ctx.moveTo(outline[0].x,outline[0].y);
+  outline.slice(1).forEach(point=>ctx.lineTo(point.x,point.y));ctx.closePath();ctx.clip();
+  const drawn=texture(ctx,image,matrix,sourceWidth,sourceHeight);ctx.restore();return drawn;
+}
+
+function drawNeck(ctx,image,asset,target,headMatrix,scale) {
+  const head=asset.head;if(!head||!headMatrix||head.neckVisible===false)return false;
+  const sourceBase=head.neckBase,sourceTop=head.neckTop;
+  const torsoMatrix=transformPreparedBone(asset.torsoBasis,midpoint(target[23],target[24]),midpoint(target[11],target[12]),scale);
+  if(!torsoMatrix)return false;
+  const base=mapPoint(torsoMatrix,sourceBase),top=mapPoint(headMatrix,sourceTop);
+  const matrix=boneTransform(sourceBase,sourceTop,base,top,scale);
+  if(!matrix)return false;
+  const axis=subtract(top,base),length=Math.hypot(axis.x,axis.y);
+  const normal={x:-axis.y/length,y:axis.x/length};
+  // A short tapered bridge ends at the jaw. Small overlaps hide the join;
+  // unlike a shoulder-to-nose capsule it cannot duplicate the lower face.
+  const bottomRadius=head.neckBaseWidth*scale/2,topRadius=head.neckTopWidth*scale/2;
+  const bottom=add(base,multiply(axis,-.08)),upper=add(top,multiply(axis,.08));
+  const leftBottom=add(bottom,multiply(normal,bottomRadius)),rightBottom=subtract(bottom,multiply(normal,bottomRadius));
+  const leftTop=add(upper,multiply(normal,topRadius)),rightTop=subtract(upper,multiply(normal,topRadius));
+  ctx.save();ctx.beginPath();ctx.moveTo(leftBottom.x,leftBottom.y);
+  const leftMid=add(midpoint(base,top),multiply(normal,Math.min(bottomRadius,topRadius)*.92));
+  const rightMid=subtract(midpoint(base,top),multiply(normal,Math.min(bottomRadius,topRadius)*.92));
+  ctx.quadraticCurveTo(leftMid.x,leftMid.y,leftTop.x,leftTop.y);ctx.lineTo(rightTop.x,rightTop.y);
+  ctx.quadraticCurveTo(rightMid.x,rightMid.y,rightBottom.x,rightBottom.y);ctx.closePath();ctx.clip();
+  const drawn=texture(ctx,image,matrix,asset.sourceWidth,asset.sourceHeight);ctx.restore();return drawn;
 }
 
 /** Snapshot source geometry once. Prepare again after editing the rig or texture. */
@@ -218,18 +260,23 @@ export function preparePuppet({ image, rig, cutout } = {}) {
   const sourceHeight = sourceImage?.naturalHeight || sourceImage?.videoHeight || sourceImage?.height;
   if (!sourceImage || ![sourceWidth, sourceHeight].every(value => Number.isFinite(value) && value > 0)) return null;
   const sourceNormalized = DEFAULT_LANDMARKS.map((point, index) => ({ ...(validPoint(rig?.[index]) ? rig[index] : point) }));
-  const source = sourceNormalized.map(point => ({ x: point.x * sourceWidth, y: point.y * sourceHeight }));
+  const source = sourceNormalized.map(point => ({ ...point,x: point.x * sourceWidth, y: point.y * sourceHeight }));
   const sourceShoulderWidth = Math.max(1, distance(source[11], source[12]));
   const sourceNeck = midpoint(source[11], source[12]);
   const sourceTorso = distance(sourceNeck, midpoint(source[23], source[24]));
+  if(sourceTorso<EPSILON)return null;
   const sourceQuad = torsoQuad(source);
+  let pixels;
+  // Read the prepared cutout once. Head/neck fitting is cached with geometry,
+  // not repeated for every animation frame. Opaque images use pose estimates.
+  try { pixels=sourceImage.getContext?.('2d')?.getImageData(0,0,sourceWidth,sourceHeight).data; } catch { /* A cross-origin texture can still use landmark geometry. */ }
   const bones = definitions => definitions.map(([start, end, radius]) => ({ start, end, sourceRadius: sourceShoulderWidth * radius, basis: prepareBone(source[start], source[end]) }));
   return {
-    sourceImage, sourceWidth, sourceHeight, sourceNormalized, sourceShoulderWidth, sourceTorso,
+    sourceImage, sourceWidth, sourceHeight, sourceNormalized, source, sourceShoulderWidth, sourceTorso,
     legs: bones(LEG_BONES), arms: bones(ARM_BONES),
     triangles: TORSO_TRIANGLES.map(indices => prepareTriangle(indices.map(index => sourceQuad[index]))),
-    neck: { start: 0, end: 1, sourceRadius: sourceShoulderWidth * .12, basis: prepareBone(sourceNeck, source[0]) },
-    head: headGeometry(source, sourceShoulderWidth),
+    torsoBasis: prepareBone(midpoint(source[23],source[24]),sourceNeck),
+    head: deriveHeadGeometry(source,sourceShoulderWidth,{pixels,width:sourceWidth,height:sourceHeight}),
   };
 }
 
@@ -238,19 +285,16 @@ export function preparePuppet({ image, rig, cutout } = {}) {
  * `cutout`, if provided as an image/canvas, replaces `image` as the texture.
  * Masked images and transparent PNGs give the cleanest edges. Opaque sources
  * use rounded clips so no rectangular patches of background follow the limbs.
- * Target x/y are used directly: lateral movement in the motion clip is retained.
+ * Driver angles and root motion are transferred onto the source proportions.
  */
-export function drawPuppet(ctx, { image, rig, pose, width, height, cutout, prepared } = {}) {
+export function drawPuppet(ctx, { image, rig, pose, width, height, cutout, prepared, retargeter } = {}) {
   const asset = prepared || preparePuppet({ image, rig, cutout });
   if (!ctx || !asset || ![width, height].every(value => Number.isFinite(value) && value > 0)) return { drawn: false, segmentsDrawn: 0, bounds: poseBounds([]) };
-  const { sourceImage, sourceWidth, sourceHeight, sourceNormalized, sourceShoulderWidth, sourceTorso } = asset;
-  const targetNormalized = sourceNormalized.map((point, index) => validPoint(pose?.[index]) ? pose[index] : point);
+  const { sourceImage, sourceWidth, sourceHeight, sourceNormalized } = asset;
+  const motion=retargeter||createRetargeter({rig:sourceNormalized,sourceWidth,sourceHeight,width,height,pose:pose||sourceNormalized});
+  const targetNormalized = motion.retarget(pose||sourceNormalized);
   const target = targetNormalized.map(point => ({ x: point.x * width, y: point.y * height }));
-  const targetShoulderWidth = Math.max(1, distance(target[11], target[12]));
-  const targetTorso = distance(midpoint(target[11], target[12]), midpoint(target[23], target[24]));
-  // Torso length remains stable when the person turns and shoulder width shrinks.
-  const bodyScale = targetTorso > EPSILON && sourceTorso > EPSILON ? targetTorso / sourceTorso : targetShoulderWidth / sourceShoulderWidth;
-  const scale = Math.max(.02, Math.min(100, bodyScale));
+  const scale=motion.scale;
   let segmentsDrawn = 0;
   const bone = definition => { if (drawBone(ctx, sourceImage, definition, target, scale, sourceWidth, sourceHeight)) segmentsDrawn++; };
   ctx.save();
@@ -265,11 +309,9 @@ export function drawPuppet(ctx, { image, rig, pose, width, height, cutout, prepa
   }
   asset.arms.forEach(bone);
 
-  // A neck texture bridges the head ellipse and the shoulder edge.
-  const targetNeck = midpoint(target[11], target[12]);
-  const neckTarget = [targetNeck, target[0]];
-  if (drawBone(ctx, sourceImage, asset.neck, neckTarget, scale, sourceWidth, sourceHeight)) segmentsDrawn++;
-  if (drawHead(ctx, sourceImage, asset.head, target, targetShoulderWidth, sourceWidth, sourceHeight)) segmentsDrawn++;
+  const headMatrix=rigidHeadTransform(asset.source,target,scale);
+  if(drawNeck(ctx,sourceImage,asset,target,headMatrix,scale))segmentsDrawn++;
+  if(drawHead(ctx,sourceImage,asset.head,headMatrix,sourceWidth,sourceHeight))segmentsDrawn++;
   ctx.restore();
   return { drawn: segmentsDrawn > 0, segmentsDrawn, bounds: poseBounds(targetNormalized) };
 }
