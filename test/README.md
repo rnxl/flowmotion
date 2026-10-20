@@ -11,3 +11,7 @@ node --test test/video-import.test.mjs
 ```
 
 The HEVC fixture sources are listed in `fixtures/SOURCES.md`. Test pages and fixtures are not needed when deploying the app.
+
+For proportions, face stability and the neck join, open `test/natural-motion-qa.html` and select **Track and compare**. It uses the same source rig, cutout and motion track for both renderers. Play or scrub the comparison, use the timestamp buttons, and inspect the paired head crops. Synthetic cases exercise changing limb lengths, weak ear detections and narrow shoulders; the cutout toggle checks the unmasked fallback. **Download source rig** and **Download cutout** save the data needed to replay a geometry issue without running detection again.
+
+This comparison requires an optional copy of the pre-change renderer at `outputs/baseline-natural/puppet.js`. Keep any relative imports that snapshot needs. The baseline snapshot is only for development, is not included as a runtime dependency, and is not needed by the app. The local comparison confirmed stable source proportions through the squat; visual quality should also be checked with the intended character and reference clip.

@@ -143,7 +143,7 @@ test('cutout construction never allocates an RGBA canvas above the bound', t => 
 
 function probe() {
   const commands=[],ctx={};
-  for(const name of ['save','restore','beginPath','closePath','moveTo','lineTo','arc','ellipse','clip','transform','translate','rotate','scale','drawImage'])ctx[name]=(...args)=>commands.push([name,...args]);
+  for(const name of ['save','restore','beginPath','closePath','moveTo','lineTo','quadraticCurveTo','arc','ellipse','clip','transform','translate','rotate','scale','drawImage'])ctx[name]=(...args)=>commands.push([name,...args]);
   return {ctx,commands};
 }
 

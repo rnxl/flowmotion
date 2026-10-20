@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFramePlan, encodeCanvasMp4, seekVideoFrame, verifyMp4Container, MP4_UNSUPPORTED } from '../mp4-export.js';
-import { createMotionEngine } from '../engine.js';
+import { createMotionEngine,defaultRig } from '../engine.js';
 
 test('24 FPS frames cover whole and fractional durations without a padded final frame', () => {
   for (const duration of [1, 3, .73, 1.001, 1 / 24, .001]) {
@@ -106,8 +106,8 @@ test('engine restores source state after MP4 capability failure', async (t) => {
   const video = { duration: 3, currentTime: .7, muted: false, playbackRate: 1.5, paused: false,
     pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } };
   const engine = createMotionEngine();
-  await assert.rejects(engine.exportVideo({ image: { width: 320, height: 240 }, rig: { landmarks: [] }, video,
-    track: { duration: 1, frames: [{ time: 0, landmarks: [] }] } }), { message: MP4_UNSUPPORTED });
+  await assert.rejects(engine.exportVideo({ image: { width: 320, height: 240 }, rig: { landmarks: defaultRig() }, video,
+    track: { duration: 1, frames: [{ time: 0, landmarks: defaultRig() }] } }), { message: MP4_UNSUPPORTED });
   assert.equal(video.currentTime, .7);
   assert.equal(video.muted, false);
   assert.equal(video.playbackRate, 1.5);

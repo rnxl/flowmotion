@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Natural motion comparison</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:24px;background:#111;color:#eee;font:14px Arial,sans-serif}h1{font-size:23px;margin:0 0 8px}h2{font-size:15px;font-weight:500}p{color:#aaa;line-height:1.5;max-width:900px}.controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:20px 0}button,select{background:#252525;border:1px solid #444;border-radius:5px;color:#eee;padding:10px;font:inherit}button:disabled{opacity:.45}a{color:#b8d4bd;padding:8px}input[type=range]{flex:1;min-width:180px;accent-color:#b8d4bd}.comparisons{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;max-width:1200px}figure{margin:0;min-width:0}figcaption{margin:0 0 9px;color:#b8b8b8}figure>canvas,figure>img{display:block;width:100%;height:430px;object-fit:contain;background:#17171f;border:1px solid #303030}.heads{margin-top:24px;max-width:900px}.heads canvas{height:auto;aspect-ratio:1}.filmstrip{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;max-width:1200px}.filmstrip canvas{width:100%;height:auto;background:#17171f;border:1px solid #333}.filmstrip figcaption{font-size:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 monospace;padding:14px;background:#1c1c1c;border:1px solid #333;max-width:1200px}details{margin:22px 0}#status{min-height:22px;color:#b8d4bd}video{display:none}@media(max-width:720px){body{padding:15px}.comparisons{gap:8px}figure>canvas,figure>img{height:300px}.filmstrip{grid-template-columns:repeat(3,minmax(0,1fr))}}
+</style></head><body>
+<h1>Natural motion comparison</h1>
+<p>One source image, one detected rig and one tracked motion clip. The baseline uses the saved renderer from before the proportions change. Both versions use the same segmentation cutout and output dimensions. Stress cases modify the tracked landmarks for testing; they are not additional detected videos.</p>
+<div class="controls"><button id="run">Track and compare</button><button id="play" disabled>Play</button><label>Case <select id="case" disabled><option value="tracked">Tracked squat</option><option value="limbs">Limb-length stress (synthetic)</option><option value="head">Head tilt and ear collapse (synthetic)</option><option value="torso">Shoulder squeeze (synthetic)</option></select></label><label><input id="mask" type="checkbox" checked disabled> Use detected cutout</label></div>
+<div id="status" role="status">Ready. The local baseline snapshot must exist in outputs/baseline-natural/.</div>
+<div class="controls"><label for="time">Time</label><input id="time" type="range" min="0" max="3" step="0.0416667" value="0" disabled><output id="clock">0.00 s</output><button class="preset" data-time="0.75" disabled>0.75 s</button><button class="preset" data-time="1.5" disabled>1.50 s</button><button class="preset" data-time="2.25" disabled>2.25 s</button></div>
+<div class="comparisons"><figure><figcaption>Source image</figcaption><img id="source" src="./pose.jpg" alt="Source character in a wide yoga pose"></figure><figure><figcaption>Baseline</figcaption><canvas id="before"></canvas></figure><figure><figcaption>Natural proportions</figcaption><canvas id="after"></canvas></figure></div>
+<h2>Face and neck at the selected frame</h2><p>Baseline and new head crops use the same pixel scale. Each crop follows its own face so differences in body height do not move the head out of view.</p>
+<div class="comparisons heads"><figure><figcaption>Source face</figcaption><canvas id="source-head" width="240" height="240"></canvas></figure><figure><figcaption>Baseline</figcaption><canvas id="before-head" width="240" height="240"></canvas></figure><figure><figcaption>Natural proportions</figcaption><canvas id="after-head" width="240" height="240"></canvas></figure></div>
+<h2>Head and neck across the clip</h2><p>Each pair shows baseline on the left and natural proportions on the right, at identical timestamps.</p><div id="filmstrip" class="filmstrip"></div>
+<div class="controls"><a id="rig-download" hidden download="natural-motion-rig.json">Download source rig</a><a id="cutout-download" hidden download="natural-motion-cutout.png">Download cutout</a></div>
+<details><summary>Rig, calibration and frame diagnostics</summary><pre id="diagnostics">Run the comparison first.</pre></details>
+<video id="reference" muted playsinline preload="auto"></video>
+<script type="module">
+import {createMotionEngine,prepareCutout,poseAt} from '../engine.js';
+import {preparePuppet,drawPuppet} from '../puppet.js';
+const $=selector=>document.querySelector(selector),source=$('#source'),video=$('#reference'),status=$('#status');
+const engine=createMotionEngine({onProgress:p=>{status.textContent=p.message||p.phase;}});
+const selected=$('#case'),slider=$('#time'),play=$('#play');
+let baseline,createRetargeter,rig,rawTrack,track,cutout,prepared,beforePrepared,retargeter,width,height,referenceUrl,rigUrl,cutoutUrl,downloadVersion=0,playing=false,raf=0,lastNow=0;
+const clone=points=>points.map(point=>({...point}));
+const midpoint=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+const size=(canvas,w,h)=>{canvas.width=w;canvas.height=h;};
+const fill=canvas=>{const ctx=canvas.getContext('2d');ctx.clearRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#17171f';ctx.fillRect(0,0,canvas.width,canvas.height);return ctx;};
+function cropHead(from,to,point,span,offset=0){const ctx=fill(to),fromWidth=from.naturalWidth||from.videoWidth||from.width,fromHeight=from.naturalHeight||from.videoHeight||from.height,cx=point.x*fromWidth,cy=point.y*fromHeight+offset;ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(from,cx-span/2,cy-span/2,span,span,0,0,to.width,to.height);}
+function makeCase(name){
+  if(name==='tracked')return rawTrack;
+  return {...rawTrack,frames:rawTrack.frames.map(frame=>{
+    const landmarks=clone(frame.landmarks),phase=frame.time/rawTrack.duration*Math.PI*2;
+    if(name==='limbs'){
+      for(const [a,b,c,linked] of [[11,13,15,[17,19,21]],[12,14,16,[18,20,22]],[23,25,27,[29,31]],[24,26,28,[30,32]]]){
+        const elbow={x:landmarks[a].x+(landmarks[b].x-landmarks[a].x)*(1+.40*Math.sin(phase)),y:landmarks[a].y+(landmarks[b].y-landmarks[a].y)*(1+.40*Math.sin(phase))};
+        const wrist={x:elbow.x+(landmarks[c].x-landmarks[b].x)*(1-.35*Math.sin(phase)),y:elbow.y+(landmarks[c].y-landmarks[b].y)*(1-.35*Math.sin(phase))};
+        const dx=wrist.x-landmarks[c].x,dy=wrist.y-landmarks[c].y;for(const index of linked){landmarks[index].x+=dx;landmarks[index].y+=dy;}
+        Object.assign(landmarks[b],elbow);Object.assign(landmarks[c],wrist);
+      }
+    }else if(name==='head'){
+      const nose=landmarks[0],theta=.65*Math.sin(phase),cs=Math.cos(theta),sn=Math.sin(theta),squeeze=Math.max(.025,Math.abs(Math.cos(phase)));
+      for(let i=1;i<=10;i++){
+        const dx=(landmarks[i].x-nose.x)*width,dy=(landmarks[i].y-nose.y)*height;
+        landmarks[i].x=nose.x+(dx*cs-dy*sn)/width;landmarks[i].y=nose.y+(dx*sn+dy*cs)/height;
+      }
+      const ears=midpoint(landmarks[7],landmarks[8]);
+      for(const i of [7,8]){landmarks[i].x=ears.x+(landmarks[i].x-ears.x)*squeeze;landmarks[i].y=ears.y+(landmarks[i].y-ears.y)*squeeze;landmarks[i].held=false;landmarks[i].visibility=squeeze<.2?.2:1;if(squeeze<.2){landmarks[i].x+=.004*Math.sin(phase*31+i);landmarks[i].y+=.006*Math.cos(phase*27+i);}}
+      if(Math.sin(phase)<-.7)[landmarks[7],landmarks[8]]=[landmarks[8],landmarks[7]];
+    }else if(name==='torso'){
+      const center=midpoint(landmarks[11],landmarks[12]),squeeze=.3+.7*(.5+.5*Math.cos(phase));
+      for(const i of [11,12])landmarks[i].x=center.x+(landmarks[i].x-center.x)*squeeze;
+    }
+    return {...frame,landmarks};
+  })};
+}
+function renderPair(time,before=$('#before'),after=$('#after')){
+  const pose=poseAt(track,time),natural=retargeter.retarget(pose);
+  const options={image:source,cutout,rig:rig.landmarks,pose,width,height};
+  baseline.drawPuppet(fill(before),{...options,prepared:beforePrepared});
+  drawPuppet(fill(after),{...options,prepared,retargeter});
+  return {pose,natural};
+}
+function render(time){
+  const poses=renderPair(time);slider.value=String(time);$('#clock').value=time.toFixed(2)+' s';
+  const span=height*.31,offset=height*.035;
+  cropHead($('#before'),$('#before-head'),poses.pose[0],span,offset);
+  cropHead($('#after'),$('#after-head'),poses.natural[0],span,offset);
+}
+function drawStrip(){
+  const strip=$('#filmstrip');strip.replaceChildren();
+  const a=document.createElement('canvas'),b=document.createElement('canvas');size(a,width,height);size(b,width,height);
+  for(const fraction of [0,.25,.5,.75,.97]){
+    const time=track.duration*fraction,{pose,natural}=renderPair(time,a,b),figure=document.createElement('figure'),caption=document.createElement('figcaption'),combined=document.createElement('canvas');
+    combined.width=360;combined.height=180;const ctx=fill(combined),temp=document.createElement('canvas');temp.width=temp.height=180;
+    cropHead(a,temp,pose[0],height*.31,height*.035);ctx.drawImage(temp,0,0);
+    cropHead(b,temp,natural[0],height*.31,height*.035);ctx.drawImage(temp,180,0);
+    caption.textContent=time.toFixed(2)+' s';figure.append(caption,combined);strip.append(figure);
+  }
+}
+function metrics(){
+  const pairs=[[11,13],[13,15],[12,14],[14,16],[23,25],[25,27],[24,26],[26,28]],distance=(a,b,w,h)=>Math.hypot((a.x-b.x)*w,(a.y-b.y)*h);
+  const ratios=(points,pair)=>distance(points[pair[0]],points[pair[1]],width,height)/(distance(rig.landmarks[pair[0]],rig.landmarks[pair[1]],cutout.width,cutout.height)*retargeter.scale);
+  const stats=natural=>pairs.map(pair=>{const values=track.frames.map(frame=>ratios(natural?retargeter.retarget(frame.landmarks):frame.landmarks,pair));return {joints:pair,min:+Math.min(...values).toFixed(3),max:+Math.max(...values).toFixed(3)};});
+  return {case:selected.value,segmentation:$('#mask').checked,frames:track.frames.length,duration:track.duration,width,height,scale:retargeter.scale,calibration:retargeter.calibration,preparedHead:prepared.head,rigQuality:rig.quality,sourcePixels:[...Array(13).keys(),23,24].map(index=>({index,x:Math.round(rig.landmarks[index].x*source.naturalWidth),y:Math.round(rig.landmarks[index].y*source.naturalHeight)})),boneLengthRatiosToScaledSource:{baseline:stats(false),natural:stats(true)}};
+}
+function prepareSources(){
+  cutout=prepareCutout(source,$('#mask').checked?rig:{...rig,mask:undefined},{maxDimension:960});
+  prepared=preparePuppet({image:source,cutout,rig:rig.landmarks});beforePrepared=baseline.preparePuppet({image:source,cutout,rig:rig.landmarks});
+}
+function updateDownloads(diagnostics){
+  const version=++downloadVersion;if(rigUrl)URL.revokeObjectURL(rigUrl);if(cutoutUrl)URL.revokeObjectURL(cutoutUrl);
+  const data={description:'Replay the cutout PNG using these normalized source landmarks. PNG dimensions are the source dimensions for geometry.',source:{width:source.naturalWidth,height:source.naturalHeight},cutout:{width:cutout.width,height:cutout.height},rig:{landmarks:rig.landmarks,quality:rig.quality,manual:rig.manual},rawTrack,activeTrack:track,output:{width,height},diagnostics};
+  rigUrl=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));$('#rig-download').href=rigUrl;$('#rig-download').hidden=false;$('#cutout-download').hidden=true;
+  cutout.toBlob(blob=>{if(version!==downloadVersion||!blob)return;cutoutUrl=URL.createObjectURL(blob);$('#cutout-download').href=cutoutUrl;$('#cutout-download').hidden=false;},'image/png');
+}
+function changeCase(){
+  stop();track=makeCase(selected.value);
+  retargeter=createRetargeter({rig,sourceWidth:cutout.width,sourceHeight:cutout.height,width,height,track});
+  drawStrip();render(Math.min(Number(slider.value),track.duration));
+  const result=metrics();window.naturalMotionQA={ready:true,...result};$('#diagnostics').textContent=JSON.stringify(result,null,2);updateDownloads(result);
+  status.textContent='Ready. Compare proportions, face stability and the neck join while playing or scrubbing.';
+}
+function stop(){playing=false;cancelAnimationFrame(raf);play.textContent='Play';}
+function tick(now){if(!playing)return;let time=Number(slider.value)+(now-lastNow)/1000;lastNow=now;if(time>=track.duration)time%=track.duration;render(time);raf=requestAnimationFrame(tick);}
+play.onclick=()=>{if(playing){stop();return;}playing=true;play.textContent='Pause';lastNow=performance.now();raf=requestAnimationFrame(tick);};
+slider.oninput=()=>{stop();render(Number(slider.value));};document.querySelectorAll('.preset').forEach(button=>button.onclick=()=>{stop();render(Math.min(Number(button.dataset.time),track.duration));});selected.onchange=changeCase;$('#mask').onchange=()=>{prepareSources();changeCase();};
+$('#run').onclick=async()=>{
+  stop();$('#run').disabled=true;selected.disabled=slider.disabled=play.disabled=$('#mask').disabled=true;document.querySelectorAll('.preset').forEach(button=>button.disabled=true);window.naturalMotionQA={running:true};
+  try{
+    try{baseline=await import('../outputs/baseline-natural/puppet.js');}catch(error){throw new Error('The baseline snapshot is missing. Restore outputs/baseline-natural/puppet.js for this comparison; it is not required by the app.',{cause:error});}
+    ({createRetargeter}=await import('../retarget.js'));
+    await source.decode();
+    status.textContent='Loading the complete reference clip…';
+    const response=await fetch('./pose_squats.mp4');if(!response.ok)throw new Error('The reference fixture could not load.');
+    const clip=await response.blob();video.pause();video.removeAttribute('src');video.load();if(referenceUrl)URL.revokeObjectURL(referenceUrl);
+    referenceUrl=URL.createObjectURL(clip);video.src=referenceUrl;
+    rig=await engine.rigImage(source);rawTrack=await engine.traceVideo(video,{duration:3,fps:12});
+    height=480;width=Math.max(2,Math.round(video.videoWidth/video.videoHeight*height/2)*2);
+    for(const id of ['before','after'])size($('#'+id),width,height);
+    prepareSources();
+    cropHead(source,$('#source-head'),rig.landmarks[0],source.naturalHeight*.25,source.naturalHeight*.035);
+    slider.max=String(rawTrack.duration);slider.value='0';selected.disabled=slider.disabled=play.disabled=$('#mask').disabled=false;document.querySelectorAll('.preset').forEach(button=>button.disabled=false);changeCase();
+  }catch(error){status.textContent=error.message;$('#diagnostics').textContent=error.stack;window.naturalMotionQA={ready:false,error:error.message};}
+  finally{$('#run').disabled=false;}
+};
+window.addEventListener('pagehide',()=>{stop();engine.close();if(referenceUrl)URL.revokeObjectURL(referenceUrl);if(rigUrl)URL.revokeObjectURL(rigUrl);if(cutoutUrl)URL.revokeObjectURL(cutoutUrl);downloadVersion++;});
+</script></body></html>

@@ -9,10 +9,27 @@
 <script type="module">
 import {createMotionEngine,prepareCutout,poseAt} from '../engine.js';
 import {seekVideoFrame} from '../mp4-export.js';
+import {createRetargeter} from '../retarget.js';
 const $=s=>document.querySelector(s),log=$('#log'),source=$('#source'),reference=$('#reference'),output=$('#output');
 const engine=createMotionEngine({onProgress:p=>{log.textContent=p.phase+' '+Math.round(p.progress*100)+'% '+p.message}});
 const assert=(value,message)=>{if(!value)throw new Error(message);};
 const metadata=video=>new Promise((resolve,reject)=>{video.onloadedmetadata=resolve;video.onerror=()=>reject(new Error('Output cannot be decoded'));});
+// A seek can finish before the decoded output reaches the compositor. Sample
+// after presentation so the pixel check examines the requested video frame.
+async function presentedFrame(video,time){
+  if(!video.requestVideoFrameCallback){await seekVideoFrame(video,time);await new Promise(requestAnimationFrame);return;}
+  let callback,timer;
+  const presented=new Promise((resolve,reject)=>{
+    const inspect=(_now,frame)=>{
+      if(Math.abs(frame.mediaTime-time)<1/24+.001)resolve();
+      else callback=video.requestVideoFrameCallback(inspect);
+    };
+    callback=video.requestVideoFrameCallback(inspect);
+    timer=setTimeout(()=>reject(new Error('Output frame was not presented')),10000);
+  });
+  try{await Promise.all([presented,seekVideoFrame(video,time)]);}
+  finally{clearTimeout(timer);video.cancelVideoFrameCallback(callback);}
+}
 $('#run').onclick=async()=>{
   let referenceUrl, diagnostics={};
   try{
@@ -40,8 +57,9 @@ $('#run').onclick=async()=>{
     assert(repeated.frames.length===6,'Repeated tracking did not reset');
     const size={width:Math.round(reference.videoWidth/reference.videoHeight*480/2)*2,height:480};
     const cutout=prepareCutout(source,rig,{maxDimension:960});
+    const retargeter=createRetargeter({rig,sourceWidth:cutout.width,sourceHeight:cutout.height,...size,track});
     const still=$('#still');still.width=size.width;still.height=size.height;
-    engine.renderFrame(still.getContext('2d'),{image:source,rig,pose:poseAt(track,1.5),...size,background:'dark',cutout});
+    engine.renderFrame(still.getContext('2d'),{image:source,rig,pose:poseAt(track,1.5),...size,background:'dark',cutout,retargeter});
     diagnostics={maskForeground:rig.mask.data.filter(value=>value>.5).length,pose:poseAt(track,1.5).filter((_,i)=>[0,11,12,23,24,27,28].includes(i))};
     const result=await engine.exportVideo({image:source,rig,video:reference,track,...size,background:'dark'});
     const bytes=new Uint8Array(await result.blob.arrayBuffer()),ascii=new TextDecoder('latin1').decode(bytes);
@@ -49,7 +67,7 @@ $('#run').onclick=async()=>{
     const ready=metadata(output);output.src=result.url;await ready;
     assert(Math.abs(output.duration-3)<.05,'Incorrect decoded duration');
     assert(output.videoWidth===size.width&&output.videoHeight===size.height,'Incorrect decoded dimensions');
-    await seekVideoFrame(output,1.5);
+    await presentedFrame(output,1.5);
     const sample=document.createElement('canvas');sample.width=32;sample.height=32;
     const ctx=sample.getContext('2d',{willReadFrequently:true});ctx.drawImage(output,0,0,32,32);
     const pixels=ctx.getImageData(0,0,32,32).data;
