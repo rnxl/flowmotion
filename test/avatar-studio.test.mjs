@@ -30,9 +30,10 @@ class Element extends EventTarget {
 function vector(x=0,y=0,z=0) { return {x,y,z,clone(){return vector(this.x,this.y,this.z);},copy(other){Object.assign(this,{x:other.x,y:other.y,z:other.z});return this;}}; }
 function avatar(name) { return { name, disposed:false, dispose(){this.disposed=true;} }; }
 function harness() {
-  const ids=['image-source-group','avatar-source-group','avatar-preview-panel','avatar-input','avatar-drop','avatar-choose','avatar-change','avatar-remove','avatar-idle','avatar-file','avatar-name','avatar-status','avatar-cancel-load','avatar-canvas','avatar-viewport','avatar-empty','avatar-play','avatar-scrubber','avatar-time','avatar-preview-note','background','background-hint','avatar-photo-group','avatar-model-group','avatar-photo-input','avatar-photo-drop','avatar-photo-choose','avatar-photo-change','avatar-photo-remove','avatar-photo-idle','avatar-photo-preview','avatar-photo-image','avatar-photo-name','avatar-rebuild','avatar-download','avatar-build-progress','avatar-empty-hint','avatar-preview-tag'];
+  const ids=['image-source-group','avatar-source-group','avatar-preview-panel','avatar-input','avatar-drop','avatar-choose','avatar-change','avatar-remove','avatar-idle','avatar-file','avatar-name','avatar-status','avatar-cancel-load','avatar-canvas','avatar-viewport','avatar-empty','avatar-play','avatar-scrubber','avatar-time','avatar-preview-note','background','background-hint','avatar-photo-group','avatar-model-group','avatar-photo-input','avatar-photo-drop','avatar-photo-choose','avatar-photo-change','avatar-photo-remove','avatar-photo-idle','avatar-photo-preview','avatar-photo-image','avatar-photo-name','avatar-rebuild','avatar-neural','avatar-neural-hint','avatar-download','avatar-build-progress','avatar-empty-hint','avatar-preview-tag'];
   const elements=Object.fromEntries(ids.map(id=>[id,new Element()]));
   elements.background.value='dark'; elements.background.option=new Element();
+  elements['avatar-neural'].checked=true;
   const modes=['image','avatar'].map(value=>Object.assign(new Element(),{value}));
   const sources=['image','model'].map(value=>Object.assign(new Element(),{value}));
   const views=['front','side','back','orbit'].map(value=>{const element=new Element();element.dataset.avatarView=value;return element;});
@@ -180,7 +181,7 @@ test('late photo builds cannot replace newer images; failed builds leave the pri
     assert.equal(h.controller.name,'Second');assert.equal(h.elements['avatar-photo-name'].textContent,'second.png');
     assert.equal(h.controller.ready,true);assert.equal(h.controller.loading,false);assert.equal(second.disposed,false);
     const url=h.elements['avatar-photo-image'].src;
-    h.emit('avatar-rebuild','click');await flush();assert.equal(h.detections.length,4);
+    h.emit('avatar-rebuild','click');await flush();assert.equal(h.detections.length,3,'regeneration reuses this image’s detected joints');
     h.builds[3].resolve(avatar('Rebuilt'));await flush();
     assert.equal(h.controller.name,'Rebuilt');assert.equal(h.elements['avatar-photo-image'].src,url);
     assert.equal(second.disposed,true);
@@ -226,5 +227,60 @@ test('GLB download updates readiness without invalidating the completed video ou
     assert.deepEqual(notifications.map(change=>change.loading),[true,false]);
     assert.ok(notifications.every(change=>change.outputChanged===false));
     assert.equal(h.controller.ready,true);
+  }finally{h.cleanup();}
+});
+
+test('neural completion is requested explicitly and reports model download progress by phase',async()=>{
+  const h=harness();
+  try{
+    h.chooseMode('avatar');h.uploadPhoto('person.png');await flush();
+    assert.equal(h.builds[0].options.hiddenTexture,'neural');
+    assert.equal(h.elements['avatar-neural'].disabled,true);
+    h.builds[0].options.onProgress({phase:'download',progress:.6,message:'Downloading texture model: 125 of 208 MB'});
+    assert.equal(h.elements['avatar-build-progress'].value,.6);
+    assert.equal(h.elements['avatar-build-progress'].dataset.phase,'download');
+    assert.match(h.elements['avatar-status'].textContent,/125 of 208 MB/);
+    h.builds[0].resolve(Object.assign(avatar('Neural'),{diagnostics:{hiddenTexture:'neural'}}));await flush();
+    assert.match(h.elements['avatar-status'].textContent,/AI-completed textures/);
+    h.elements['avatar-neural'].checked=false;h.emit('avatar-neural','change');
+    assert.match(h.elements['avatar-status'].textContent,/AI-completed textures/,'changing a setting does not relabel the completed character');
+    assert.match(h.elements['avatar-neural-hint'].textContent,/without downloading/);
+  }finally{h.cleanup();}
+});
+
+test('failed neural regeneration preserves the character and completed output without trying a simple fallback',async()=>{
+  const h=harness();
+  try{
+    h.chooseMode('avatar');h.elements['avatar-neural'].checked=false;h.uploadPhoto('person.png');await flush();
+    const original=avatar('Original');h.builds[0].resolve(original);await flush();
+    const before=h.changes.length;
+    h.elements['avatar-neural'].checked=true;h.emit('avatar-rebuild','click');await flush();
+    assert.equal(h.builds[1].options.hiddenTexture,'neural');
+    assert.equal(h.detections.length,1);
+    assert.equal(h.builds[1].options.rig,h.builds[0].options.rig);
+    h.builds[1].reject(new Error('The texture model could not run on this device.'));await flush();
+    assert.equal(h.builds.length,2,'there must not be a fallback build');
+    assert.equal(h.controller.name,'Original');assert.equal(original.disposed,false);
+    assert.ok(h.changes.slice(before).every(change=>change.outputChanged===false));
+    assert.equal(h.controller.loading,false);assert.equal(h.controller.ready,true);
+  }finally{h.cleanup();}
+});
+
+test('successful regeneration invalidates the video only after commit and keeps the current camera and pose',async()=>{
+  const h=harness();
+  try{
+    h.chooseMode('avatar');h.uploadPhoto('person.png');await flush();h.builds[0].resolve(avatar('Original'));await flush();
+    await h.controller.setTrack({duration:1.5,frames:[{}]});
+    h.elements['avatar-scrubber'].value='.75';h.emit('avatar-scrubber','input');
+    h.stage.camera.position.copy(vector(2,3,4));
+    const before=h.changes.length;
+    h.elements['avatar-neural'].checked=false;h.emit('avatar-rebuild','click');await flush();
+    assert.equal(h.changes.at(-1).outputChanged,false);
+    assert.equal(h.builds[1].options.hiddenTexture,'simple');
+    h.builds[1].resolve(Object.assign(avatar('Rebuilt'),{diagnostics:{hiddenTexture:'simple'}}));await flush();
+    assert.deepEqual(h.changes.slice(before).map(change=>change.outputChanged),[false,true]);
+    assert.deepEqual([h.stage.camera.position.x,h.stage.camera.position.y,h.stage.camera.position.z],[2,3,4]);
+    assert.equal(h.elements['avatar-scrubber'].value,'0.75');assert.equal(h.poses.at(-1).time,.75);
+    assert.match(h.elements['avatar-status'].textContent,/simple estimated textures/);
   }finally{h.cleanup();}
 });

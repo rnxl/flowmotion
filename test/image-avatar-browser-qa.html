@@ -2,7 +2,8 @@
 <html lang="en"><head><meta charset="utf-8"><title>Flowmotion image character checks</title>
 <style>body{margin:24px;background:#101014;color:#eee;font:15px system-ui}button,a{padding:10px 14px;margin:8px;background:#ddd;color:#111;border:0;border-radius:6px}pre{white-space:pre-wrap;max-height:340px;overflow:auto}canvas,video,img{width:210px;height:340px;object-fit:contain}section{display:flex;flex-wrap:wrap;gap:12px}figure{margin:0}figcaption{padding:8px}</style></head>
 <body><h1>Image → rigged character → MP4</h1><p>Actual local pose and segmentation, solid views, skinning, embedded texture GLB round-trip, motion and decoded H.264 export.</p>
-<button id="run">Run image character checks</button><pre id="log">Ready</pre>
+<label><input id="neural" type="checkbox" checked> Use neural hidden textures</label><span> · about 230 MB first download</span><br>
+<button id="run">Run image character checks</button><button id="cancel" hidden>Cancel checks</button><pre id="log">Ready</pre>
 <section><figure><img id="photo" src="./pose.jpg"><figcaption>Source</figcaption></figure><figure><canvas id="front"></canvas><figcaption>Front</figcaption></figure><figure><canvas id="side"></canvas><figcaption>Side estimate</figcaption></figure><figure><canvas id="back"></canvas><figcaption>Back estimate</figcaption></figure><figure><canvas id="stage"></canvas><figcaption>Motion</figcaption></figure><figure><video id="output" controls playsinline></video><figcaption>Decoded MP4</figcaption></figure></section>
 <video id="reference" muted playsinline style="position:fixed;right:20px;top:10px;width:72px;height:128px"></video><a id="glb" hidden>Download generated GLB</a><a id="mp4" hidden>Download generated MP4</a>
 <script>addEventListener('error',event=>{document.querySelector('#log').textContent='PAGE ERROR: '+event.message;});addEventListener('unhandledrejection',event=>{document.querySelector('#log').textContent='PAGE ERROR: '+(event.reason?.stack||event.reason);});</script>
@@ -21,30 +22,34 @@ const difference=(a,b)=>a.reduce((sum,value,i)=>sum+(i%4===3?0:Math.abs(value-b[
 function capture(name,source){const target=$(name);target.width=source.width;target.height=source.height;target.getContext('2d').drawImage(source,0,0);return pixels(target);}
 async function presented(video,time){let timer,id;const shown=new Promise((resolve,reject)=>{const check=(_t,f)=>{if(Math.abs(f.mediaTime-time)<1/24+.002)resolve();else id=video.requestVideoFrameCallback(check);};id=video.requestVideoFrameCallback(check);timer=setTimeout(()=>reject(new Error('No decoded frame')),10000);});try{await Promise.all([shown,seekVideoFrame(video,time)]);}finally{clearTimeout(timer);video.cancelVideoFrameCallback(id);}}
 const urls=[];log.textContent='Ready to run';
+let active;
+$('#cancel').onclick=()=>active?.abort();
 $('#run').onclick=async()=>{
-  $('#run').disabled=true;const report={},engine=createMotionEngine({onProgress:progress});let stage,avatar,reloaded;
+  $('#run').disabled=true;$('#neural').disabled=true;$('#cancel').hidden=false;
+  active=new AbortController();const signal=active.signal,hiddenTexture=$('#neural').checked?'neural':'simple';
+  const report={hiddenTexture},engine=createMotionEngine({onProgress:progress});let stage,avatar,reloaded;
   try{
     while(urls.length)URL.revokeObjectURL(urls.pop());$('#glb').hidden=true;$('#mp4').hidden=true;
     const canvas=document.createElement('canvas');canvas.id='stage';$('#stage').replaceWith(canvas);
-    await $('#photo').decode();const start=performance.now();const rig=await engine.rigImage($('#photo'),{onProgress:progress});report.detectionMs=Math.round(performance.now()-start);
-    const buildStart=performance.now();avatar=await createImageAvatar($('#photo'),{rig,name:'Pose photo',onProgress:progress});report.buildMs=Math.round(performance.now()-buildStart);report.geometry=avatar.diagnostics;
+    await $('#photo').decode();const start=performance.now();const rig=await engine.rigImage($('#photo'),{signal,onProgress:progress});report.detectionMs=Math.round(performance.now()-start);
+    const buildStart=performance.now();avatar=await createImageAvatar($('#photo'),{rig,name:'Pose photo',hiddenTexture,signal,onProgress:progress});report.buildMs=Math.round(performance.now()-buildStart);report.geometry=avatar.diagnostics;
     report.bones=Object.keys(avatar.bones).length;assert(report.bones>=17,'Incomplete generated skeleton');
     stage=createAvatarStage(canvas,{width:270,height:480});stage.setAvatar(avatar);
     stage.setView('front');const front=capture('#front',stage.canvas);stage.setView('side');const side=capture('#side',stage.canvas);stage.setView('back');const back=capture('#back',stage.canvas);
     report.frontSideDifference=difference(front,side);report.frontBackDifference=difference(front,back);assert(report.frontSideDifference>1&&report.frontBackDifference>1,'Character views are not distinct');stage.setView('front');
     const clip=await fetch('./pose_squats.mp4');assert(clip.ok,'Missing test clip');const clipUrl=URL.createObjectURL(await clip.blob());urls.push(clipUrl);const clipReady=new Promise((resolve,reject)=>{$('#reference').onloadeddata=resolve;$('#reference').onerror=()=>reject(new Error('Cannot load test clip'));});$('#reference').src=clipUrl;await clipReady;
     await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
-    const track=await engine.traceVideo($('#reference'),{duration:3,fps:12});report.trackedFrames=track.frames.length;
+    const track=await engine.traceVideo($('#reference'),{duration:3,fps:12,signal});report.trackedFrames=track.frames.length;
     const motion=createAvatarMotion(avatar,track),rest=Object.fromEntries(Object.entries(avatar.bones).map(([name,b])=>[name,{p:b.position.clone(),s:b.scale.clone()}]));
     for(let t=0;t<3;t+=.1){motion.apply(t);for(const[name,b]of Object.entries(avatar.bones))assert(b.position.distanceTo(rest[name].p)<1e-8&&b.scale.distanceTo(rest[name].s)<1e-8,'Generated bone proportions changed');}
     motion.apply(.5);stage.render();const early=pixels(stage.canvas);motion.apply(2);stage.render();report.motionDifference=difference(early,pixels(stage.canvas));assert(report.motionDifference>.2,'Generated character did not animate');
     const posed=JSON.stringify(Object.values(avatar.bones).map(b=>[...b.position,...b.quaternion,...b.scale]));const rootPose=JSON.stringify([...avatar.root.position,...avatar.root.quaternion,...avatar.root.scale]);
-    const blob=await exportAvatarGLB(avatar,{onProgress:progress});assert(posed===JSON.stringify(Object.values(avatar.bones).map(b=>[...b.position,...b.quaternion,...b.scale]))&&rootPose===JSON.stringify([...avatar.root.position,...avatar.root.quaternion,...avatar.root.scale]),'GLB export changed preview pose');
+    const blob=await exportAvatarGLB(avatar,{signal,onProgress:progress});assert(posed===JSON.stringify(Object.values(avatar.bones).map(b=>[...b.position,...b.quaternion,...b.scale]))&&rootPose===JSON.stringify([...avatar.root.position,...avatar.root.quaternion,...avatar.root.scale]),'GLB export changed preview pose');
     const buffer=await blob.arrayBuffer(),view=new DataView(buffer),json=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,20,view.getUint32(12,true))));
     assert(json.skins?.length&&json.images?.every(i=>i.mimeType==='image/png'&&Number.isInteger(i.bufferView)&&!i.uri),'GLB did not embed skin and PNG texture');report.glbBytes=blob.size;
-    reloaded=await loadAvatar(new File([blob],'generated-photo.glb'));stage.setAvatar(reloaded);stage.setView('front');report.roundTripDifference=difference(front,pixels(stage.canvas));assert(report.roundTripDifference<1,'GLB round-trip changed neutral texture/shape');
+    reloaded=await loadAvatar(new File([blob],'generated-photo.glb'),{signal});stage.setAvatar(reloaded);stage.setView('front');report.roundTripDifference=difference(front,pixels(stage.canvas));assert(report.roundTripDifference<1,'GLB round-trip changed neutral texture/shape');
     const again=createAvatarMotion(reloaded,track);again.apply(2);stage.render();assert(difference(front,pixels(stage.canvas))>.2,'Reloaded generated rig cannot animate');report.embeddedTextureAndRigRoundTrip=true;
-    const result=await encodeCanvasMp4({canvas:stage.canvas,duration:3,fps:24,renderFrame:async t=>{again.apply(t);stage.render();},onProgress:(progress,message)=>{log.textContent=message;}});
+    const result=await encodeCanvasMp4({canvas:stage.canvas,duration:3,fps:24,signal,renderFrame:async t=>{again.apply(t);stage.render();},onProgress:(progress,message)=>{log.textContent=message;}});
     const bytes=new Uint8Array(await result.blob.arrayBuffer()),ascii=new TextDecoder('latin1').decode(bytes);assert(ascii.slice(4,8)==='ftyp'&&ascii.includes('avc1'),'Not H.264 MP4');
     const video=$('#output'),ready=new Promise((resolve,reject)=>{video.onloadedmetadata=resolve;video.onerror=()=>reject(new Error('MP4 failed to decode'));});const outUrl=URL.createObjectURL(result.blob);urls.push(outUrl);video.src=outUrl;await ready;
     assert(video.videoWidth===270&&video.videoHeight===480&&Math.abs(video.duration-3)<.05,'Wrong MP4 dimensions/duration');await presented(video,.5);const decoded=pixels(video);await presented(video,2);report.decodedMotionDifference=difference(decoded,pixels(video));assert(report.decodedMotionDifference>.2,'MP4 has no motion');
@@ -53,8 +58,9 @@ $('#run').onclick=async()=>{
   }catch(error){
     const video=$('#reference');report.captureState=error.frameState;report.videoState={readyState:video.readyState,seeking:video.seeking,time:video.currentTime,width:video.videoWidth,height:video.videoHeight};
     try{const probe=document.createElement('canvas');probe.width=72;probe.height=128;probe.getContext('2d').drawImage(video,0,0,72,128);const bitmap=await createImageBitmap(probe);bitmap.close();report.canvasVideoSnapshotWorks=true;report.canvasPixelLevels=new Set(probe.getContext('2d').getImageData(0,0,72,128).data).size;}catch(probeError){report.canvasVideoSnapshotError=probeError.message;}
-    log.textContent='ERROR '+(error.stack||error.message||String(error))+'\n'+JSON.stringify(report,null,2);
+    report.cancelled=signal.aborted||error.name==='AbortError';
+    log.textContent=(report.cancelled?'CANCELLED ':'ERROR ')+(error.stack||error.message||String(error))+'\n'+JSON.stringify(report,null,2);
   }
-  finally{engine.close();if(stage){const still=document.createElement('canvas');still.id='stage';still.width=stage.canvas.width;still.height=stage.canvas.height;still.getContext('2d').drawImage(stage.canvas,0,0);stage.canvas.replaceWith(still);stage.dispose();}avatar?.dispose();reloaded?.dispose();$('#run').disabled=false;}
+  finally{engine.close();if(stage){const still=document.createElement('canvas');still.id='stage';still.width=stage.canvas.width;still.height=stage.canvas.height;still.getContext('2d').drawImage(stage.canvas,0,0);stage.canvas.replaceWith(still);stage.dispose();}avatar?.dispose();reloaded?.dispose();$('#run').disabled=false;$('#neural').disabled=false;$('#cancel').hidden=true;active=null;}
 };
 </script></body></html>

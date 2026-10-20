@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Vector3, Quaternion, Ray } from '../vendor/three/build/three.module.min.js';
-import { buildImageAvatarGeometry, IMAGE_AVATAR_REGIONS } from '../image-avatar-geometry.js';
+import { buildImageAvatarGeometry, IMAGE_AVATAR_REGIONS, sampleImageAvatarRegionSource, sampleImageAvatarCrownSource } from '../image-avatar-geometry.js';
 import { createAvatarMotion } from '../avatar-motion.js';
 
 const near = (a, b, tolerance = 1e-6) => assert.ok(Math.abs(a - b) < tolerance, `${a} != ${b}`);
@@ -97,6 +97,121 @@ test('front vertices project exactly to source photo; hidden triangles never int
     assert.equal(region.name, IMAGE_AVATAR_REGIONS[region.tileIndex]); assert.ok(region.samples.length > 0, region.name);
   }
   assert.ok(result.regions[0].samples.every(p => p.y < .145), 'back of head samples must exclude eyes and mouth');
+});
+
+test('rear tiles have spatial UVs whose source context meets the exact photo silhouette', () => {
+  const input = sourceFixture(), result = buildImageAvatarGeometry(input), g = meshOf(result).geometry;
+  const uv = g.attributes.uv, p = g.attributes.position;
+  for (const range of g.userData.regions.filter(range => !range.joint)) {
+    const region = result.regions.find(region => region.name === range.name), mapping = region.hiddenSurface, rect = mapping.uvRect;
+    assert.equal(region.texture, mapping); assert.equal(mapping.layout, 'rear-semicircle-v1');
+    assert.equal(mapping.columns, 4); assert.equal(mapping.rows, 4); assert.equal(mapping.padding, .04);
+    assert.ok(rect.minU > .5 && rect.maxU < 1 && rect.minV > 0 && rect.maxV < 1);
+    assert.equal(mapping.sourceRows[0].v, 0); assert.equal(mapping.sourceRows.at(-1).v, 1);
+    for (let i = 1; i < mapping.sourceRows.length; i++) assert.ok(mapping.sourceRows[i].v > mapping.sourceRows[i - 1].v);
+    const halfVertices = (range.vertexCount - 66) / 2, count = halfVertices / 17;
+    const backStart = range.firstVertex + halfVertices;
+    for (let row = 0; row < count; row++) for (let j = 0; j <= 16; j++) {
+      const index = backStart + row * 17 + j, u = (uv.getX(index) - rect.minU) / (rect.maxU - rect.minU);
+      const v = (rect.maxV - uv.getY(index)) / (rect.maxV - rect.minV);
+      near(u, j / 16);
+      const source = sampleImageAvatarRegionSource(region, u, v);
+      near(source.x, p.getX(index) / (input.width / input.height) + .5);
+      near(source.y, 1 - p.getY(index));
+      if (j === 0 || j === 16) {
+        // The two UV islands duplicate only the seam, not its source position.
+        const frontIndex = range.firstVertex + row * 17 + (16 - j);
+        near(source.x, uv.getX(frontIndex) * 2); near(source.y, 1 - uv.getY(frontIndex));
+      }
+    }
+    // Hidden triangles cover an area, instead of collapsing to one color texel.
+    const a = backStart, b = backStart + 17, c = backStart + 1;
+    const area = Math.abs((uv.getX(b) - uv.getX(a)) * (uv.getY(c) - uv.getY(a))
+      - (uv.getY(b) - uv.getY(a)) * (uv.getX(c) - uv.getX(a)));
+    assert.ok(area > 1e-5, `${range.name} rear texture has no spatial area`);
+    const reverse = ['head', 'neck', 'torso'].includes(region.name);
+    assert.equal(mapping.orientation.v, reverse ? 'top-to-bottom' : 'proximal-to-distal');
+    if (reverse) assert.ok(mapping.sourceRows[0].center.y < mapping.sourceRows.at(-1).center.y);
+  }
+  const head = result.regions[0];
+  assert.equal(head.hiddenSurface.context, 'crown-only'); assert.equal(head.hiddenSurface.faceSafeEdgeFraction, .04);
+  assert.ok(head.samples.every(p => p.y < input.landmarks[2].y));
+  const patch = head.hiddenSurface.crownPatch;
+  assert.ok(Object.values(patch).every(p => p.y < input.landmarks[2].y));
+  assert.ok(patch.topRight.x > patch.topLeft.x && patch.bottomLeft.y > patch.topLeft.y);
+});
+
+test('caps retain two-dimensional texture detail inside their own padded region', () => {
+  const result = buildImageAvatarGeometry(sourceFixture()), g = meshOf(result).geometry, uv = g.attributes.uv;
+  for (const range of g.userData.regions) {
+    const rect = result.regions.find(region => region.name === range.name).hiddenSurface.uvRect;
+    for (let i = range.firstVertex; i < range.firstVertex + range.vertexCount; i++) if (uv.getX(i) > .5) {
+      assert.ok(uv.getX(i) >= rect.minU - 1e-7 && uv.getX(i) <= rect.maxU + 1e-7, range.name);
+      assert.ok(uv.getY(i) >= rect.minV - 1e-7 && uv.getY(i) <= rect.maxV + 1e-7, range.name);
+    }
+    const capsStart = range.firstVertex + range.vertexCount - 66;
+    for (const start of [capsStart, capsStart + 33]) {
+      const xs = [], ys = []; let area = 0;
+      for (let j = 0; j < 32; j++) {
+        const a = start + 1 + j, b = start + 1 + (j + 1) % 32;
+        xs.push(uv.getX(a)); ys.push(uv.getY(a));
+        area += Math.abs((uv.getX(a) - uv.getX(start)) * (uv.getY(b) - uv.getY(start))
+          - (uv.getY(a) - uv.getY(start)) * (uv.getX(b) - uv.getX(start)));
+      }
+      assert.ok(Math.max(...xs) - Math.min(...xs) > .1);
+      assert.ok(Math.max(...ys) - Math.min(...ys) > .02);
+      assert.ok(area > .001, `${range.name} cap texture collapsed`);
+    }
+  }
+});
+
+test('joint bridges reuse nearby garment texture without overwriting the limb source profile', () => {
+  const result = buildImageAvatarGeometry(sourceFixture({ bentKnee: true })), g = meshOf(result).geometry, uv = g.attributes.uv;
+  for (const bridge of g.userData.regions.filter(range => range.joint)) {
+    const region = result.regions.find(region => region.name === bridge.joint), rect = region.hiddenSurface.uvRect;
+    assert.equal(region.hiddenSurface.sourceRows.length, 15, 'bridge must not replace the longer limb profile');
+    const backStart = bridge.firstVertex + (bridge.vertexCount - 66) / 2, vs = [];
+    for (let i = backStart; i < bridge.firstVertex + bridge.vertexCount; i++) vs.push((rect.maxV - uv.getY(i)) / (rect.maxV - rect.minV));
+    assert.ok(Math.min(...vs) >= -1e-6);
+    assert.ok(Math.max(...vs) < .35, `${bridge.name} stretched its entire tile across a small joint`);
+    assert.ok(Math.max(...vs) - Math.min(...vs) > .01);
+  }
+});
+
+test('source sampling clamps tile coordinates and rejects unusable mapping inputs', () => {
+  const mapping = { sourceRows: [
+    { v: 0, center: { x: .5, y: .2 }, negativeEdge: { x: .2, y: .2 }, positiveEdge: { x: .8, y: .2 } },
+    { v: 1, center: { x: .5, y: .8 }, negativeEdge: { x: .3, y: .8 }, positiveEdge: { x: .7, y: .8 } },
+  ] };
+  const region = { hiddenSurface: mapping };
+  assert.deepEqual(sampleImageAvatarRegionSource(region, -1, -1), { x: .2, y: .2 });
+  assert.deepEqual(sampleImageAvatarRegionSource(region, 2, 2), { x: .7, y: .8 });
+  const center = sampleImageAvatarRegionSource(region, .5, .5); near(center.x, .5); near(center.y, .5);
+  assert.throws(() => sampleImageAvatarRegionSource({}, .5, .5), TypeError);
+  assert.throws(() => sampleImageAvatarRegionSource(region, NaN, .5), TypeError);
+});
+
+test('oriented crown interpolation cannot include the face inside a tilted patch bounding box', () => {
+  const crownPatch = {
+    topLeft: { x: .30, y: .10 }, topRight: { x: .70, y: .34 },
+    bottomLeft: { x: .24, y: .20 }, bottomRight: { x: .64, y: .44 },
+  };
+  const region = { texture: { crownPatch } };
+  // The image-axis bounding box extends across this diagonal eye-line.
+  assert.ok(.44 - .6 * .24 > .08);
+  for (let y = 0; y <= 12; y++) for (let x = 0; x <= 12; x++) {
+    const p = sampleImageAvatarCrownSource(region, x / 12, y / 12);
+    assert.ok(p.y - .6 * p.x < .08, 'crown context leaked across the eye-line');
+  }
+  assert.deepEqual(sampleImageAvatarCrownSource(region, -1, -1), crownPatch.topLeft);
+  assert.deepEqual(sampleImageAvatarCrownSource(region, 2, 2), crownPatch.bottomRight);
+  assert.throws(() => sampleImageAvatarCrownSource({}, .5, .5), TypeError);
+});
+
+test('a missing crown cannot silently use eye or mouth pixels as back-of-head context', () => {
+  const input = sourceFixture();
+  for (let y = 0; y < input.height * .157; y++) input.mask.data.fill(0, y * input.width, (y + 1) * input.width);
+  assert.throws(() => buildImageAvatarGeometry(input), /clear crown above both eyes/);
 });
 
 test('changing one observed arm silhouette changes that region rather than substituting a stock body', () => {

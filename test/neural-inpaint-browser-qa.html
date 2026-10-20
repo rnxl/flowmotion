@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Local LaMa check</title>
+<style>body{background:#181a20;color:#eee;font:16px system-ui;margin:24px}button,select{padding:10px;margin:6px}section{display:flex;gap:12px;flex-wrap:wrap}canvas{width:320px;height:320px}pre{white-space:pre-wrap}</style></head>
+<body><h1>Browser-local LaMa inference</h1><p>Downloads the 208 MB model once, verifies its checksum, and generates a masked region locally. A second inference reuses the same session.</p>
+<select id="backend"><option value="auto">GPU with CPU fallback</option><option value="webgpu">GPU only</option><option value="wasm">CPU only</option></select>
+<button id="run">Run real neural check</button><button id="cancel" disabled>Cancel</button><pre id="status">Ready</pre>
+<section><canvas id="source" width="512" height="512"></canvas><canvas id="masked" width="512" height="512"></canvas><canvas id="result" width="512" height="512"></canvas></section>
+<script type="module">
+import {createNeuralInpainter} from '../neural-inpaint.js';
+const $=id=>document.getElementById(id),assert=(condition,message)=>{if(!condition)throw new Error(message);};let controller;
+$('cancel').onclick=()=>controller?.abort();
+$('run').onclick=async()=>{
+  controller=new AbortController();$('run').disabled=true;$('cancel').disabled=false;let painter;
+  const report={},started=performance.now();
+  try{
+    const image=new Image();image.src='./pose.jpg';await image.decode();
+    const context=$('source').getContext('2d',{willReadFrequently:true});context.drawImage(image,0,0,512,512);
+    const pixels=context.getImageData(0,0,512,512).data,mask=new Uint8Array(512*512),shown=new Uint8ClampedArray(pixels);
+    for(let y=240;y<360;y++)for(let x=150;x<310;x++){const i=y*512+x;mask[i]=1;shown[i*4]=255;shown[i*4+1]=0;shown[i*4+2]=180;}
+    $('masked').getContext('2d').putImageData(new ImageData(shown,512,512),0,0);
+    painter=await createNeuralInpainter({signal:controller.signal,backend:$('backend').value,onProgress:p=>{$('status').textContent=p.message+'\n'+JSON.stringify(p,null,2);}});
+    report.info=painter.info;
+    const first=await painter.inpaint({pixels,mask,width:512,height:512});
+    report.firstInferenceMs=painter.info.lastInferenceMs;
+    $('result').getContext('2d').putImageData(new ImageData(first,512,512),0,0);
+    let changed=0,unmasked=0,variance=0,prev=first[(240*512+150)*4];
+    for(let i=0;i<mask.length;i++)for(let c=0;c<4;c++){if(mask[i]&&c<3){changed+=Math.abs(first[i*4+c]-pixels[i*4+c]);variance+=Math.abs(first[i*4+c]-prev);}else if(!mask[i])unmasked+=Math.abs(first[i*4+c]-pixels[i*4+c]);}
+    assert(unmasked===0,'Unmasked source pixels changed');assert(changed>1000&&variance>1000,'AI output is empty or unchanged');
+    const second=await painter.inpaint({pixels,mask,width:512,height:512});report.secondInferenceMs=painter.info.lastInferenceMs;
+    report.sameSessionDifference=first.reduce((sum,value,i)=>sum+Math.abs(value-second[i]),0);
+    assert(report.sameSessionDifference<100,'Identical inference changed unexpectedly');
+    report.passed=true;report.maskedMeanChange=changed/(120*160*3);report.elapsedMs=Math.round(performance.now()-started);$('status').textContent=JSON.stringify(report,null,2);
+  }catch(error){$('status').textContent=JSON.stringify({error:error.message,name:error.name,code:error.code,...report},null,2);}
+  finally{painter?.dispose();$('run').disabled=false;$('cancel').disabled=true;}
+};
+</script></body></html>
