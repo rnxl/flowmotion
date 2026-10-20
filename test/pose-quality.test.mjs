@@ -1,10 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defaultRig } from '../puppet.js';
-import { pointConfidence, assessPose, cropFromPose, cropFromAlpha, projectLandmarks, projectMask, createPoseSmoother, alignedInferenceSize } from '../pose-quality.js';
+import { pointConfidence, assessPose, cropFromPose, cropFromAlpha, projectLandmarks, projectMask, createPoseSmoother, alignedInferenceSize, validateSegmentationMask } from '../pose-quality.js';
 
 const near = (actual, expected, tolerance = 1e-6) => assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} differs from ${expected}`);
 const pose = (x = 0) => defaultRig().map(point => ({ ...point, x: point.x + x, visibility: 1, presence: 1 }));
+
+test('empty GPU readback and invisible masks cannot silently erase a character', () => {
+  for (const data of [new Float32Array(12), new Float32Array(12).fill(.25)]) {
+    assert.throws(() => validateSegmentationMask({ width: 4, height: 3, data }), { code: 'POSE_MASK_INVALID' });
+  }
+  const valid = { width: 4, height: 3, data: new Float32Array([0, 0, 0, 0, 0, .6, .9, 0, 0, 0, 0, 0]) };
+  assert.equal(validateSegmentationMask(valid), valid);
+});
+
+test('mask validation rejects nonfinite or incomplete pixels even when foreground exists', () => {
+  for (const value of [NaN, Infinity, -Infinity]) {
+    assert.throws(() => validateSegmentationMask({ width: 2, height: 1, data: new Float32Array([1, value]) }), { code: 'POSE_MASK_INVALID' });
+  }
+  for (const mask of [null, { width: 2, height: 2, data: new Float32Array([1, 1, 1]) }, { width: 0, height: 1, data: new Float32Array() }]) {
+    assert.throws(() => validateSegmentationMask(mask), { code: 'POSE_MASK_INVALID' });
+  }
+});
 
 test('all inference widths align float mask rows, including fractional crop sizes', () => {
   for (const [width, height] of [[640, 480], [641, 853], [397.14, 713.7], [1783, 1120], [1, 4]]) {

@@ -1,24 +1,25 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Flowmotion browser tests</title>
 <style>body{background:#111;color:#eee;font:16px system-ui;padding:24px}button,a{padding:12px;margin:8px;background:#ddd;color:#111;border:0;border-radius:8px}img,video,canvas{max-width:30vw;max-height:45vh;object-fit:contain}pre{white-space:pre-wrap}</style></head>
-<body><h1>Flowmotion browser tests</h1><p>Full pose tracking, repeated clips, transparent padding and playable H.264 MP4.</p>
+<body><h1>Flowmotion browser tests</h1><p>Full pose tracking, repeated clips, cancellation, visible cutouts and playable H.264 MP4.</p>
 <button id="run">Run tracking and export</button><pre id="log">Ready</pre>
 <img id="source" src="./pose.jpg" alt="Sample pose"><video id="reference" muted playsinline preload="auto"></video>
 <video id="output" controls playsinline></video><canvas id="still" width="640" height="480"></canvas>
 <a id="download" hidden>Download QA export</a>
 <script type="module">
-import {createMotionEngine} from '../engine.js';
+import {createMotionEngine,prepareCutout,poseAt} from '../engine.js';
 import {seekVideoFrame} from '../mp4-export.js';
 const $=s=>document.querySelector(s),log=$('#log'),source=$('#source'),reference=$('#reference'),output=$('#output');
 const engine=createMotionEngine({onProgress:p=>{log.textContent=p.phase+' '+Math.round(p.progress*100)+'% '+p.message}});
 const assert=(value,message)=>{if(!value)throw new Error(message);};
 const metadata=video=>new Promise((resolve,reject)=>{video.onloadedmetadata=resolve;video.onerror=()=>reject(new Error('Output cannot be decoded'));});
 $('#run').onclick=async()=>{
-  let referenceUrl;
+  let referenceUrl, diagnostics={};
   try{
     $('#run').disabled=true;await source.decode();
     const rig=await engine.rigImage(source);
     assert(rig.landmarks.length===33&&rig.mask?.data.length>0,'Image pose or segmentation missing');
+    assert(rig.mask.data.some(value=>value>.5),'Character mask is completely transparent');
     assert(rig.quality.model==='pose-landmarker-full','Wrong model');
     engine.renderFrame($('#still').getContext('2d'),{image:source,rig,pose:rig.landmarks,width:640,height:480,background:'light'});
     const padded=document.createElement('canvas');padded.width=source.naturalWidth*2;padded.height=source.naturalHeight*2;
@@ -30,10 +31,19 @@ $('#run').onclick=async()=>{
     referenceUrl=URL.createObjectURL(await clip.blob());reference.src=referenceUrl;
     const track=await engine.traceVideo(reference,{duration:3,fps:12});
     assert(track.frames.length>=30,'Tracking lost too many frames');
+    const cached=await engine.traceVideo(reference,{duration:3,fps:12});
+    assert(cached.frames.length===track.frames.length&&cached.cacheHit===true,'Matching clip did not reuse tracking');
+    const controller=new AbortController();let cancelled=false;
+    try{await engine.traceVideo(reference,{duration:.75,fps:12,signal:controller.signal,onProgress:p=>{if(p.phase==='tracking'&&p.progress>0)controller.abort();}});}catch(error){cancelled=error.name==='AbortError';}
+    assert(cancelled,'Tracking cancellation failed');
     const repeated=await engine.traceVideo(reference,{duration:.5,fps:12});
     assert(repeated.frames.length===6,'Repeated tracking did not reset');
     const size={width:Math.round(reference.videoWidth/reference.videoHeight*480/2)*2,height:480};
-    const result=await engine.exportVideo({image:source,rig,video:reference,track,...size,background:'reference'});
+    const cutout=prepareCutout(source,rig,{maxDimension:960});
+    const still=$('#still');still.width=size.width;still.height=size.height;
+    engine.renderFrame(still.getContext('2d'),{image:source,rig,pose:poseAt(track,1.5),...size,background:'dark',cutout});
+    diagnostics={maskForeground:rig.mask.data.filter(value=>value>.5).length,pose:poseAt(track,1.5).filter((_,i)=>[0,11,12,23,24,27,28].includes(i))};
+    const result=await engine.exportVideo({image:source,rig,video:reference,track,...size,background:'dark'});
     const bytes=new Uint8Array(await result.blob.arrayBuffer()),ascii=new TextDecoder('latin1').decode(bytes);
     assert(result.blob.type==='video/mp4'&&ascii.slice(4,8)==='ftyp'&&ascii.includes('moov')&&ascii.includes('avc1'),'Not H.264 MP4');
     const ready=metadata(output);output.src=result.url;await ready;
@@ -43,9 +53,10 @@ $('#run').onclick=async()=>{
     const sample=document.createElement('canvas');sample.width=32;sample.height=32;
     const ctx=sample.getContext('2d',{willReadFrequently:true});ctx.drawImage(output,0,0,32,32);
     const pixels=ctx.getImageData(0,0,32,32).data;
-    assert(new Set(Array.from(pixels).filter((_,i)=>i%4!==3)).size>20,'Output frame is blank');
+    diagnostics.outputBytes=result.blob.size;diagnostics.uniqueValues=new Set(Array.from(pixels).filter((_,i)=>i%4!==3)).size;
     $('#download').href=result.url;$('#download').download='flowmotion-qa.mp4';$('#download').hidden=false;
-    log.textContent=JSON.stringify({passed:true,model:rig.quality.model,imageQuality:rig.quality,paddedImageQuality:paddedRig.quality,trackedFrames:track.frames.length,trackQuality:track.quality,repeatedFrames:repeated.frames.length,outputBytes:result.blob.size,mimeType:result.mimeType,codec:result.codec,frameCount:result.frameCount,duration:output.duration,...size},null,2);
-  }catch(e){log.textContent='ERROR '+e.stack;}finally{if(referenceUrl)URL.revokeObjectURL(referenceUrl);$('#run').disabled=false;}
+    assert(new Set(Array.from(pixels).filter((_,i)=>i%4!==3)).size>20,'Output frame is blank');
+    log.textContent=JSON.stringify({passed:true,model:rig.quality.model,imageQuality:rig.quality,paddedImageQuality:paddedRig.quality,trackedFrames:track.frames.length,trackQuality:track.quality,repeatedFrames:repeated.frames.length,cacheHit:cached.cacheHit,cancelledAndRestarted:cancelled,outputBytes:result.blob.size,mimeType:result.mimeType,codec:result.codec,frameCount:result.frameCount,duration:output.duration,...size},null,2);
+  }catch(e){log.textContent='ERROR '+e.stack+'\n'+JSON.stringify(diagnostics,null,2);}finally{if(referenceUrl)URL.revokeObjectURL(referenceUrl);$('#run').disabled=false;}
 };
 </script></body></html>

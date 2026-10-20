@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Video import codec checks</title>
+<style>body{font:15px system-ui;background:#151515;color:#eee;padding:25px}button,a{padding:9px;margin:5px}pre{white-space:pre-wrap;line-height:1.5}video{width:320px;max-height:220px;background:#000}#downloads{display:flex;flex-wrap:wrap;gap:8px}a{color:#b8d4bd}button{cursor:pointer}</style>
+<h1>Video import codec checks</h1><p>Uses official HEVC conformance clips and generates other short formats, then checks decoding, conversion, and cancellation. All processing stays in this browser.</p>
+<button id="run">Run video import checks</button><button id="stop" disabled>Cancel tests</button><pre id="log">Ready.</pre><div id="downloads"></div><video id="preview" controls muted></video>
+<script type="module">
+import { importVideo, createVideoConverter } from '../video-import.js';
+const button=document.querySelector('#run'),stop=document.querySelector('#stop'),log=document.querySelector('#log'),downloads=document.querySelector('#downloads');
+const checks=[],fixtureUrls=[],resultUrls=[];let controller;
+async function checkImport(name){
+  const phases=[],before=performance.now();
+  const result=await importVideo(window.videoImportFixtures[name],{signal:controller.signal,onProgress:p=>{phases.push(p.phase);say(name+': '+p.message);}});
+  assert(result.width>0&&result.height>0&&result.duration>0,'No playable frames from '+name);
+  if(name.endsWith('.h265'))assert(result.converted,'Raw HEVC did not take the conversion path.');
+  if(result.converted){assert(result.blob.type==='video/mp4','Converted output is not MP4.');assert(result.duration<=10.1,'Conversion exceeded clip cap.');assert(result.width<=1280&&result.height<=720,'Conversion exceeded dimensions.');}
+  checks.push({name,converted:result.converted,bytes:result.blob.size,width:result.width,height:result.height,duration:result.duration,seconds:(performance.now()-before)/1000,phases:[...new Set(phases)]});
+  document.querySelector('#preview').src=result.url;resultUrls.push(result.url);
+}
+
+const assert=(condition,message)=>{if(!condition)throw new Error(message);};
+const say=message=>{log.textContent=message+'\n\n'+JSON.stringify(checks,null,2);};
+function makeDownload(file){const url=URL.createObjectURL(file);fixtureUrls.push(url);const link=document.createElement('a');link.href=url;link.download=file.name;link.textContent='Download '+file.name;downloads.append(link);}
+async function fixture(ffmpeg,name,codec,extra=[]){
+  say('Generating '+name);
+  const args=['-hide_banner','-loglevel','warning','-i','source.mp4','-t','1.25','-map','0:v:0','-an','-vf','scale=160:-2,fps=8','-c:v',codec,'-pix_fmt','yuv420p','-threads','1',...extra,name];
+  const code=await ffmpeg.exec(args,90000,{signal:controller.signal});
+  assert(code===0,'Fixture encoding failed: '+name);
+  const bytes=await ffmpeg.readFile(name,'binary',{signal:controller.signal});
+  const type=name.endsWith('.webm')?'video/webm':name.endsWith('.mov')?'video/quicktime':name.endsWith('.mp4')?'video/mp4':'application/octet-stream';
+  return new File([bytes],name,{type});
+}
+stop.onclick=()=>controller?.abort();
+button.onclick=async()=>{
+  button.disabled=true;stop.disabled=false;controller=new AbortController();checks.length=0;downloads.replaceChildren();
+  for(const url of [...fixtureUrls,...resultUrls])URL.revokeObjectURL(url);fixtureUrls.length=resultUrls.length=0;
+  let session;const started=performance.now();
+  window.videoImportQA={running:true};window.videoImportFixtures={};window.videoImportLogs=[];
+  try{
+    const source=new File([await(await fetch('./pose_squats.mp4')).arrayBuffer()],'source.mp4',{type:'video/mp4'});
+    const nativePhases=[];
+    const native=await importVideo(source,{signal:controller.signal,onProgress:p=>{nativePhases.push(p.phase);say(p.message);}});
+    assert(!native.converted,'Supported H.264 input was unnecessarily transcoded.');
+    assert(!nativePhases.includes('loading')&&!nativePhases.includes('converting'),'Native import loaded the converter.');
+    checks.push({name:'H.264 MP4',native:true,width:native.width,height:native.height,duration:native.duration});native.dispose();
+    for(const name of ['main8.h265','main10.h265']){
+      const response=await fetch('./fixtures/'+name,{signal:controller.signal});
+      assert(response.ok,'Missing HEVC fixture '+name);
+      const file=new File([await response.arrayBuffer()],name,{type:'application/octet-stream'});
+      window.videoImportFixtures[name]=file;makeDownload(file);
+    }
+    for(const name of ['main8.h265','main10.h265'])await checkImport(name);
+    session=await createVideoConverter({signal:controller.signal,onProgress:p=>say(p.message)});
+    const ffmpeg=session.ffmpeg;
+    ffmpeg.on('log',({message})=>{window.videoImportLastLog=message;window.videoImportLogs.push(message);});
+    await ffmpeg.writeFile('source.mp4',new Uint8Array(await source.arrayBuffer()),{signal:controller.signal});
+    const specs=[
+      ['mpeg4.avi','mpeg4',['-q:v','4']],
+      ['h264.mov','libx264',['-preset','ultrafast']],
+      ['h264.ts','libx264',['-preset','ultrafast','-f','mpegts']],
+      ['vp8.webm','libvpx',['-deadline','realtime','-cpu-used','8']],
+    ];
+    await ffmpeg.writeFile('main8.h265',new Uint8Array(await window.videoImportFixtures['main8.h265'].arrayBuffer()),{signal:controller.signal});
+    for(const name of ['hevc.mov','hevc.mkv']){
+      say('Remuxing HEVC sample to '+name);
+      const inputArgs=name.endsWith('.mov')?['-fflags','+genpts','-r','25','-f','hevc','-i','main8.h265']:['-i','hevc.mov'];
+      const code=await ffmpeg.exec(['-hide_banner','-loglevel','info',...inputArgs,'-map','0:v:0','-c:v','copy','-avoid_negative_ts','make_zero',...(name.endsWith('.mov')?['-tag:v','hvc1']:[]),name],20000,{signal:controller.signal});
+      assert(code===0,'HEVC remux failed: '+name);
+      const bytes=await ffmpeg.readFile(name,'binary',{signal:controller.signal});
+      const file=new File([bytes],name,{type:name.endsWith('.mov')?'video/quicktime':'video/x-matroska'});
+      window.videoImportFixtures[name]=file;makeDownload(file);
+    }
+    for(const[name,codec,extra]of specs){const file=await fixture(ffmpeg,name,codec,extra);window.videoImportFixtures[name]=file;makeDownload(file);}
+    session.close();session=null;
+    for(const name of Object.keys(window.videoImportFixtures).filter(name=>!name.endsWith('.h265')))await checkImport(name);
+    const cancel=new AbortController();let cancelScheduled=false,cancelled=false;
+    try{
+      await importVideo(window.videoImportFixtures['main8.h265'],{signal:cancel.signal,onProgress:p=>{
+        say('Cancellation check: '+p.message);
+        if(p.phase==='converting'&&p.progress>0&&!cancelScheduled){cancelScheduled=true;cancel.abort();}
+      }});
+    }catch(error){cancelled=error.name==='AbortError';if(!cancelled)throw error;}
+    assert(cancelScheduled&&cancelled,'Active conversion was not cancelled with AbortError.');
+    checks.push({name:'active conversion cancellation',passed:true});
+    let rejected=false;
+    try{await importVideo(new File(['this is not a video'],'broken.mkv',{type:'video/x-matroska'}),{signal:controller.signal,onProgress:p=>say('Invalid-file check: '+p.message)});}catch(error){rejected=error.name!=='AbortError';}
+    assert(rejected,'A damaged video was incorrectly accepted.');checks.push({name:'damaged file rejected',passed:true});
+    window.videoImportQA={passed:true,seconds:(performance.now()-started)/1000,checks};
+    log.textContent=JSON.stringify(window.videoImportQA,null,2);
+  }catch(error){window.videoImportQA={passed:false,error:error.message,code:error.code,lastLog:window.videoImportLastLog,logs:window.videoImportLogs,details:error.details,checks};log.textContent=JSON.stringify(window.videoImportQA,null,2);}
+  finally{session?.close();button.disabled=false;stop.disabled=true;}
+};
+</script></html>
