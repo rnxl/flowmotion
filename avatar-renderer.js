@@ -136,7 +136,7 @@ function validateHierarchy(bones) {
   if (links.some(([child,parent]) => !descendant(bones[child],bones[parent]))) throw failure('AVATAR_RIG_HIERARCHY', 'The named joints do not form a supported humanoid skeleton. Export a standard VRM or Mixamo-style humanoid rig.');
 }
 
-function prepareAvatar(gltf, name) {
+export function prepareAvatar(gltf, name) {
   const scene = gltf.scene, vrm = gltf.userData?.vrm || null;
   let skinned = false;
   scene.traverse(node => { if (node.isSkinnedMesh) skinned = true; });
@@ -178,6 +178,12 @@ function prepareAvatar(gltf, name) {
     worldPosition: bone.getWorldPosition(new THREE.Vector3()), worldQuaternion: bone.getWorldQuaternion(new THREE.Quaternion()),
   });
   const original = {position:root.position.clone(),quaternion:root.quaternion.clone(),scale:root.scale.clone()};
+  const sourceRestPose = new Map();
+  root.traverse(node => sourceRestPose.set(node, {
+    position:node.position.clone(),quaternion:node.quaternion.clone(),scale:node.scale.clone(),
+    matrix:node.matrix.clone(),matrixAutoUpdate:node.matrixAutoUpdate,
+    morphTargetInfluences:node.morphTargetInfluences?.slice(),
+  }));
   scene.traverse(node => {
     if (node.isSkinnedMesh) node.frustumCulled = false;
     if (node.isMesh) { node.castShadow = true; node.receiveShadow = true; }
@@ -185,7 +191,7 @@ function prepareAvatar(gltf, name) {
   });
   let disposed = false;
   return {
-    root, scene, vrm, bones, restPose, rootRest: original, mapping, name: String(vrm?.meta?.name || name || 'Avatar'),
+    root, scene, vrm, bones, restPose, rootRest: original, sourceRestPose, mapping, name: String(vrm?.meta?.name || name || 'Avatar'),
     height: 1.7,
     resetPose() {
       if (disposed) return;

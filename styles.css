@@ -313,6 +313,17 @@ select { width: 100%; padding: 8px 10px; border: 1px solid #343434; border-radiu
 .avatar-status { min-height: 1.5em; }
 .avatar-status[data-state="ready"] { color: var(--accent); }
 .avatar-status[data-state="error"] { color: #dfb3a9; }
+.avatar-source-choice { padding: 0; border: 0; margin: 0 0 17px; }
+.avatar-source-choice legend { font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+.avatar-source-choice .segmented-control { display: grid; grid-template-columns: 1fr 1fr; }
+.avatar-source-choice .segmented-control span { display: block; text-align: center; padding: 7px 9px; }
+.avatar-estimate-note { font-size: 11px; line-height: 1.6; color: #bab7a8; margin-top: 8px; }
+#avatar-rebuild { margin-top: 9px; font-size: 11px; }
+.avatar-build-progress { display: block; width: 100%; height: 4px; margin: 10px 0 4px; border: 0; border-radius: 2px; accent-color: var(--accent); background: #343b30; }
+.avatar-build-progress::-webkit-progress-bar { background: #343b30; border-radius: 2px; }
+.avatar-build-progress::-webkit-progress-value { background: var(--accent); border-radius: 2px; }
+.avatar-build-progress::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
+#avatar-download { font-size: 10px; }
 #avatar-cancel-load { margin-top: 7px; font-size: 11px; }
 .avatar-viewport { position: relative; width: 100%; height: clamp(300px,45vh,500px); background: #151515; overflow: hidden; }
 .avatar-viewport canvas { display: block; width: 100%; height: 100%; touch-action: none; }

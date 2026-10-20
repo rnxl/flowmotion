@@ -1,11 +1,13 @@
 import { encodeCanvasMp4 } from './mp4-export.js';
 
 const MAX_MODEL_BYTES = 50 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_IMAGE_PIXELS = 40_000_000;
 const abortError = () => new DOMException('Cancelled', 'AbortError');
 const checkSignal = signal => { if (signal?.aborted) throw abortError(); };
 
 /** Owns the 3D source, live preview and MP4 renderer; the app owns motion tracking. */
-export function createAvatarStudio({ engine, onChange, onError, onProgress } = {}) {
+export function createAvatarStudio({ engine, detectImage, onChange, onError, onProgress } = {}) {
   const $ = selector => document.querySelector(selector);
   const elements = {
     imageGroup: $('#image-source-group'), source: $('#avatar-source-group'), panel: $('#avatar-preview-panel'),
@@ -15,23 +17,30 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
     viewport: $('#avatar-viewport'), empty: $('#avatar-empty'), play: $('#avatar-play'),
     scrubber: $('#avatar-scrubber'), time: $('#avatar-time'), note: $('#avatar-preview-note'),
     background: $('#background'), backgroundHint: $('#background-hint'),
+    photoGroup: $('#avatar-photo-group'), modelGroup: $('#avatar-model-group'), photoInput: $('#avatar-photo-input'),
+    photoDrop: $('#avatar-photo-drop'), photoChoose: $('#avatar-photo-choose'), photoChange: $('#avatar-photo-change'),
+    photoRemove: $('#avatar-photo-remove'), photoIdle: $('#avatar-photo-idle'), photoPreview: $('#avatar-photo-preview'),
+    photoImage: $('#avatar-photo-image'), photoName: $('#avatar-photo-name'), rebuild: $('#avatar-rebuild'),
+    download: $('#avatar-download'), progress: $('#avatar-build-progress'), emptyHint: $('#avatar-empty-hint'), tag: $('#avatar-preview-tag'),
     modes: [...document.querySelectorAll('input[name="character-mode"]')],
+    sources: [...document.querySelectorAll('input[name="avatar-source"]')],
     views: [...document.querySelectorAll('[data-avatar-view]')],
   };
   if (Object.values(elements).some(value => value === null)) throw new Error('The 3D editor controls are missing.');
 
-  let mode = 'image', avatar = null, stage = null, loading = false, busy = false, exporting = false;
+  let mode = 'image', sourceKind = 'image', avatar = null, stage = null, loading = false, busy = false, exporting = false, downloading = false;
   let disposed = false, contextLost = false, version = 0, loadController = null, exportController = null;
   let track = null, motion = null, previewTime = 0, playing = false, animationId = 0, lastTick = 0;
-  let modules = null, selectedView = 'front', visible = true, adjustingCamera = false;
+  let modules = null, loadedApi = null, imageModule = null, selectedView = 'front', visible = true, adjustingCamera = false;
+  const slots = { image: null, model: null }, downloadUrls = new Map();
   const cleanups = [];
   const listen = (target, event, handler, options) => {
     target.addEventListener(event, handler, options);
     cleanups.push(() => target.removeEventListener(event, handler, options));
   };
   const isReady = () => Boolean(avatar && stage && !contextLost && !disposed);
-  const locked = () => busy || exporting;
-  const notify = () => { if (!disposed) onChange?.({ mode, ready: isReady(), loading, name: avatar?.name || '' }); };
+  const locked = () => busy || exporting || downloading;
+  const notify = (outputChanged = true) => { if (!disposed) onChange?.({ mode, sourceKind, ready: isReady(), loading, name: avatar?.name || '', outputChanged }); };
   function status(message, kind = '') {
     elements.status.textContent = message;
     elements.status.dataset.state = kind;
@@ -43,20 +52,34 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
   }
   async function dependencies() {
     modules ??= Promise.all([import('./avatar-renderer.js'), import('./avatar-motion.js')])
-      .then(([renderer, motionModule]) => ({ ...renderer, ...motionModule }))
+      .then(([renderer, motionModule]) => (loadedApi = { ...renderer, ...motionModule }))
       .catch(error => { modules = null; throw error; });
     return modules;
   }
   function updateControls() {
     const ready = isReady(), disabled = locked();
     for (const radio of elements.modes) { radio.checked = radio.value === mode; radio.disabled = disabled; }
+    for (const radio of elements.sources) { radio.checked = radio.value === sourceKind; radio.disabled = disabled; }
     for (const control of [elements.input, elements.choose, elements.change, elements.remove]) control.disabled = disabled;
+    for (const control of [elements.photoInput, elements.photoChoose, elements.photoChange, elements.photoRemove]) control.disabled = disabled;
+    elements.rebuild.disabled = disabled || loading || !slots.image;
+    elements.rebuild.hidden = !slots.image;
+    elements.download.disabled = !ready || disabled || loading;
     elements.cancelLoad.hidden = !loading;
-    elements.cancelLoad.disabled = disabled;
-    elements.idle.hidden = Boolean(avatar);
-    elements.file.hidden = !avatar;
-    elements.change.hidden = !avatar;
-    elements.name.textContent = avatar?.name || '';
+    elements.cancelLoad.disabled = busy || exporting;
+    elements.progress.hidden = !loading;
+    elements.idle.hidden = Boolean(slots.model);
+    elements.file.hidden = !slots.model;
+    elements.change.hidden = !slots.model;
+    elements.name.textContent = slots.model?.avatar.name || '';
+    elements.photoIdle.hidden = Boolean(slots.image);
+    elements.photoPreview.hidden = !slots.image;
+    elements.photoChange.hidden = !slots.image;
+    elements.photoName.textContent = slots.image?.file.name || '';
+    elements.photoGroup.hidden = sourceKind !== 'image';
+    elements.modelGroup.hidden = sourceKind !== 'model';
+    elements.emptyHint.textContent = sourceKind === 'image' ? 'Add a full-body image to build a character.' : 'Add a rigged GLB or VRM file.';
+    elements.tag.textContent = avatar && sourceKind === 'image' ? 'Estimated 3D' : 'Live view';
     elements.empty.hidden = ready;
     for (const button of elements.views) {
       button.disabled = !ready || disabled;
@@ -161,6 +184,11 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
     if (mode === 'avatar') { resizePreview(); renderPreview(); }
   }
   function cancelLoading(message = true) {
+    if (downloading) {
+      loadController?.abort();
+      status('Cancelling model export…', 'loading');
+      return;
+    }
     version++;
     loadController?.abort();
     loadController = null;
@@ -169,8 +197,61 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
     updateControls();
     notify();
   }
+  function sourceProgress(value, message) {
+    const progress = typeof value === 'number' ? value : value?.progress;
+    if (Number.isFinite(progress)) elements.progress.value = Math.max(0, Math.min(1, progress));
+    const text = message || value?.message;
+    if (text) status(text, 'loading');
+  }
+  function releaseSlot(slot, keepUrl = null) {
+    slot?.avatar.dispose();
+    if (slot?.url && slot.url !== keepUrl) URL.revokeObjectURL(slot.url);
+  }
+  function commitAvatar(candidate, api, record, kind) {
+    const nextMotion = track ? api.createAvatarMotion(candidate, track) : null;
+    const renderer = ensureStage(api), previous = slots[kind], oldActive = avatar;
+    pause();
+    adjustingCamera = true;
+    try {
+      renderer.setAvatar(candidate);
+      renderer.setBackground(elements.background.value === 'reference' ? 'dark' : elements.background.value);
+      renderer.setView('front');
+    } catch (error) {
+      renderer.setAvatar(oldActive);
+      throw error;
+    } finally { adjustingCamera = false; }
+    slots[kind] = { ...record, avatar: candidate };
+    avatar = candidate; motion = nextMotion; previewTime = 0; selectedView = 'front';
+    if (kind === 'image') elements.photoImage.src = record.url;
+    releaseSlot(previous, record.url);
+    renderPreview();
+    status(kind === 'image' ? '3D character ready. Depth and unseen surfaces are estimated.' : `${avatar.name} · humanoid skeleton ready`, 'ready');
+    elements.note.textContent = motion ? 'Play or scrub the tracked motion. The selected camera view is used for export.' : 'Animate to track your reference. You can then play or scrub the movement here.';
+  }
+  function selectSource(kind) {
+    if (kind === sourceKind || locked()) { updateControls(); return; }
+    if (!['image', 'model'].includes(kind)) return;
+    const nextAvatar = slots[kind]?.avatar || null;
+    let nextMotion;
+    try { nextMotion = nextAvatar && track ? loadedApi.createAvatarMotion(nextAvatar, track) : null; }
+    catch (error) { reportError(error); updateControls(); return; }
+    cancelLoading(false); pause();
+    sourceKind = kind;
+    avatar = nextAvatar; motion = nextMotion;
+    previewTime = 0; selectedView = 'front';
+    try {
+      if (avatar) {
+        const renderer = ensureStage(loadedApi);
+        renderer.setAvatar(avatar); renderer.setView('front'); renderPreview();
+      } else stage?.setAvatar(null);
+    } catch (error) {
+      contextLost = true; reportError(error); updateControls(); notify(); return;
+    }
+    status(avatar ? kind === 'image' ? '3D character ready. Depth and unseen surfaces are estimated.' : `${avatar.name} · humanoid skeleton ready` : kind === 'image' ? 'Add an image to build a 3D character.' : 'Choose a rigged GLB or VRM character.', avatar ? 'ready' : '');
+    updateControls(); notify();
+  }
   async function acceptFile(file) {
-    if (!file || locked() || disposed) return;
+    if (!file || locked() || disposed || sourceKind !== 'model') return;
     if (!/\.(glb|vrm)$/i.test(file.name || '')) { reportError(new Error('Choose a rigged .glb or .vrm file.')); return; }
     if (file.size > MAX_MODEL_BYTES) { reportError(new Error('Choose a 3D character smaller than 50 MB.')); return; }
     const request = ++version;
@@ -178,6 +259,7 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
     const controller = new AbortController();
     loadController = controller;
     loading = true;
+    elements.progress.value = 0;
     status('Loading 3D character…', 'loading');
     updateControls(); notify();
     let candidate = null;
@@ -187,31 +269,110 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
       if (!current()) return;
       candidate = await api.loadAvatar(file, { signal: controller.signal });
       if (!current()) return;
-      const nextMotion = track ? api.createAvatarMotion(candidate, track) : null;
-      const renderer = ensureStage(api);
-      const previous = avatar;
-      pause();
-      adjustingCamera = true;
-      try {
-        renderer.setAvatar(candidate);
-        renderer.setBackground(elements.background.value === 'reference' ? 'dark' : elements.background.value);
-        renderer.setView('front');
-      } catch (error) {
-        renderer.setAvatar(previous);
-        throw error;
-      } finally { adjustingCamera = false; }
-      avatar = candidate; candidate = null;
-      motion = nextMotion; previewTime = 0;
-      selectedView = 'front';
-      previous?.dispose();
-      renderPreview();
-      status(`${avatar.name} · humanoid skeleton ready`, 'ready');
-      elements.note.textContent = motion ? 'Play or scrub the tracked motion. The selected camera view is used for export.' : 'Animate to track your reference. You can then play or scrub the movement here.';
+      commitAvatar(candidate, api, { file }, 'model'); candidate = null;
     } catch (error) {
       if (current()) reportError(error);
     } finally {
       candidate?.dispose();
       if (current()) { loading = false; loadController = null; updateControls(); notify(); }
+    }
+  }
+  async function decodePhoto(file, signal) {
+    checkSignal(signal);
+    const url = URL.createObjectURL(file), image = new Image();
+    try {
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => finish(new Error('This image took too long to load. Choose another image.')), 15000);
+        const abort = () => finish(abortError());
+        function finish(error) {
+          if (settled) return;
+          settled = true; clearTimeout(timer);
+          image.onload = image.onerror = null;
+          signal?.removeEventListener('abort', abort);
+          error ? reject(error) : resolve();
+        }
+        image.onload = () => finish();
+        image.onerror = () => finish(new Error('The image could not be read. Choose a PNG, JPG or WebP file.'));
+        signal?.addEventListener('abort', abort, { once: true });
+        image.src = url;
+        if (signal?.aborted) abort();
+      });
+      checkSignal(signal);
+      if (!(image.naturalWidth > 0 && image.naturalHeight > 0)) throw new Error('This image has no readable dimensions.');
+      if (image.naturalWidth * image.naturalHeight > MAX_IMAGE_PIXELS) throw new Error('Choose an image below 40 megapixels. Resize this image before building a 3D character.');
+      return { image, url, file };
+    } catch (error) { image.src = ''; URL.revokeObjectURL(url); throw error; }
+  }
+  async function buildPhoto(file, reuse = null) {
+    if (!file || locked() || disposed || sourceKind !== 'image') return;
+    if (!/\.(png|jpe?g|webp)$/i.test(file.name || '') || (file.type && !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))) {
+      reportError(new Error('Choose a PNG, JPG or WebP character image.')); return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) { reportError(new Error('Choose a character image smaller than 20 MB.')); return; }
+    const request = ++version;
+    loadController?.abort();
+    const controller = new AbortController(); loadController = controller;
+    loading = true; elements.progress.value = 0;
+    status('Reading character image…', 'loading'); updateControls(); notify();
+    const current = () => !disposed && request === version && !controller.signal.aborted;
+    let record = null, candidate = null, committed = false;
+    try {
+      record = reuse || await decodePhoto(file, controller.signal);
+      if (!current()) return;
+      status('Detecting the character’s joints…', 'loading');
+      const detect = detectImage || engine?.rigImage?.bind(engine);
+      if (!detect) throw new Error('The image pose detector is unavailable. Reload this page and try again.');
+      const rig = await detect(record.image, { signal: controller.signal, onProgress: value => {
+        if (current()) sourceProgress({ ...value, progress: .1 + Math.max(0, Math.min(1, value?.progress || 0)) * .35 });
+      } });
+      if (!current()) return;
+      const [api, builder] = await Promise.all([dependencies(), imageModule ??= import('./image-avatar.js').catch(error => { imageModule = null; throw error; })]);
+      if (!current()) return;
+      status('Creating 3D character…', 'loading');
+      candidate = await builder.createImageAvatar(record.image, { rig, name: file.name.replace(/\.[^.]+$/, ''), signal: controller.signal,
+        onProgress: value => { if (current()) sourceProgress({ ...value, progress: .45 + Math.max(0, Math.min(1, value?.progress || 0)) * .55 }); },
+      });
+      if (!current()) return;
+      commitAvatar(candidate, api, { ...record, rig }, 'image'); candidate = null; committed = true;
+    } catch (error) {
+      if (current()) reportError(error.code === 'POSE_NOT_FOUND' ? new Error('No full-body pose was found. Choose a clear, front-facing image with the arms and legs visible.') : error);
+    } finally {
+      candidate?.dispose();
+      if (record && !reuse && !committed) URL.revokeObjectURL(record.url);
+      if (current()) { loading = false; loadController = null; updateControls(); notify(); }
+    }
+  }
+  async function downloadModel() {
+    if (!isReady() || locked() || loading) return;
+    const sourceAvatar = avatar, request = ++version, controller = new AbortController();
+    loadController = controller; loading = true; downloading = true;
+    pause(); elements.progress.value = 0;
+    status('Preparing GLB download…', 'loading'); updateControls(); notify(false);
+    try {
+      const { exportAvatarGLB } = await import('./avatar-export.js');
+      checkSignal(controller.signal);
+      const blob = await exportAvatarGLB(sourceAvatar, { signal: controller.signal, onProgress: (value, message) => {
+        if (!disposed && request === version && !controller.signal.aborted) sourceProgress(value, message);
+      } });
+      checkSignal(controller.signal);
+      if (disposed || avatar !== sourceAvatar || request !== version) throw abortError();
+      const url = URL.createObjectURL(blob), anchor = document.createElement('a');
+      anchor.href = url; anchor.download = `${sourceAvatar.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_') || 'character'}.glb`;
+      document.body.append(anchor); anchor.click(); anchor.remove();
+      const timer = setTimeout(() => { URL.revokeObjectURL(url); downloadUrls.delete(url); }, 1000);
+      downloadUrls.set(url, timer);
+      status('Rigged GLB downloaded. The character remains ready to animate.', 'ready');
+    } catch (error) {
+      if (!disposed && request === version) {
+        if (controller.signal.aborted || error.name === 'AbortError') status('GLB export cancelled. Your character is unchanged.', 'ready');
+        else reportError(error);
+      }
+    } finally {
+      if (!disposed && request === version) {
+        loading = false; downloading = false; loadController = null;
+        renderPreview(); updateControls(); notify(false);
+      }
     }
   }
   function removeAvatar() {
@@ -220,10 +381,11 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
     pause();
     motion?.reset(); motion = null;
     stage?.setAvatar(null);
-    avatar?.dispose(); avatar = null;
+    releaseSlot(slots[sourceKind]); slots[sourceKind] = null; avatar = null;
     previewTime = 0;
     elements.input.value = '';
-    status('Choose a rigged GLB or VRM character.');
+    if (sourceKind === 'image') { elements.photoInput.value = ''; elements.photoImage.removeAttribute('src'); }
+    status(sourceKind === 'image' ? 'Add an image to build a 3D character.' : 'Choose a rigged GLB or VRM character.');
     updateControls(); notify();
   }
   async function setTrack(nextTrack) {
@@ -329,13 +491,22 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
     if (mode === 'image' && loading) cancelLoading(false);
     updateMode(); notify();
   });
+  for (const radio of elements.sources) listen(radio, 'change', () => { if (radio.checked) selectSource(radio.value); });
   for (const button of [elements.choose, elements.change]) listen(button, 'click', () => { if (!locked()) elements.input.click(); });
   listen(elements.input, 'change', () => { const file = elements.input.files?.[0]; elements.input.value = ''; void acceptFile(file); });
   listen(elements.remove, 'click', removeAvatar);
-  listen(elements.cancelLoad, 'click', () => { if (!locked()) cancelLoading(); });
+  for (const button of [elements.photoChoose, elements.photoChange]) listen(button, 'click', () => { if (!locked()) elements.photoInput.click(); });
+  listen(elements.photoInput, 'change', () => { const file = elements.photoInput.files?.[0]; elements.photoInput.value = ''; void buildPhoto(file); });
+  listen(elements.photoRemove, 'click', removeAvatar);
+  listen(elements.rebuild, 'click', () => { if (!loading && slots.image) void buildPhoto(slots.image.file, slots.image); });
+  listen(elements.download, 'click', () => { void downloadModel(); });
+  listen(elements.cancelLoad, 'click', () => { if (!busy && !exporting) cancelLoading(); });
   for (const event of ['dragenter', 'dragover']) listen(elements.drop, event, e => { e.preventDefault(); if (!locked()) elements.drop.classList.add('dragging'); });
   for (const event of ['dragleave', 'drop']) listen(elements.drop, event, e => { e.preventDefault(); elements.drop.classList.remove('dragging'); });
   listen(elements.drop, 'drop', event => { if (!locked()) void acceptFile(event.dataTransfer?.files?.[0]); });
+  for (const event of ['dragenter', 'dragover']) listen(elements.photoDrop, event, e => { e.preventDefault(); if (!locked()) elements.photoDrop.classList.add('dragging'); });
+  for (const event of ['dragleave', 'drop']) listen(elements.photoDrop, event, e => { e.preventDefault(); elements.photoDrop.classList.remove('dragging'); });
+  listen(elements.photoDrop, 'drop', event => { if (!locked()) void buildPhoto(event.dataTransfer?.files?.[0]); });
   for (const button of elements.views) listen(button, 'click', () => {
     if (!isReady() || locked()) return;
     selectedView = button.dataset.avatarView;
@@ -370,7 +541,7 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
   // The app may assign the returned controller before its first readiness callback.
   queueMicrotask(notify);
   return {
-    get mode() { return mode; }, get ready() { return isReady(); }, get loading() { return loading; },
+    get mode() { return mode; }, get sourceKind() { return sourceKind; }, get ready() { return isReady(); }, get loading() { return loading; },
     get name() { return avatar?.name || ''; },
     setBusy(value) { busy = Boolean(value); if (busy) pause(); updateControls(); },
     setTrack, exportVideo, resetMotion,
@@ -379,7 +550,10 @@ export function createAvatarStudio({ engine, onChange, onError, onProgress } = {
       disposed = true; version++; loadController?.abort(); exportController?.abort();
       pause(); resizeObserver.disconnect(); visibilityObserver.disconnect();
       for (const cleanup of cleanups) cleanup();
-      stage?.dispose(); avatar?.dispose(); stage = null; avatar = null; motion = null; track = null;
+      stage?.dispose(); releaseSlot(slots.image); releaseSlot(slots.model); slots.image = null; slots.model = null;
+      for (const [url, timer] of downloadUrls) { clearTimeout(timer); URL.revokeObjectURL(url); }
+      downloadUrls.clear();
+      stage = null; avatar = null; motion = null; track = null;
     },
   };
 }

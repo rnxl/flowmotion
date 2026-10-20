@@ -10,9 +10,9 @@ Keep `vendor/` alongside the application files. It contains the pose model, brow
 
 ## Usage
 
-1. Choose **Image** for a full-body character image, or **3D character** for a rigged GLB/VRM. Image joints are detected automatically; a transparent PNG works best.
+1. Choose **3D character**, then **Image**, to create a rigged character from a full-body photo. Use one person facing the camera, with their head, hands and feet visible and limbs separated. PNG, JPEG and WebP are accepted. **Existing model** still loads rigged GLB/VRM files; the outer **Image** mode keeps the original 2D animation workflow.
 2. Add a video with one person clearly visible. MP4, MOV, MKV, AVI, WebM, HEVC/H.265, MPEG and other common formats are accepted, up to 100 MB.
-3. For images, review uncertain joints in **Adjust joints**. For 3D characters, orbit the stage or use the front, side and back views to check the loaded model.
+3. In 3D mode, review the front, side and back views. You can download the generated character as a reusable rigged GLB. For 2D images, review uncertain joints in **Adjust joints**.
 4. Choose the duration, resolution and background, then select **Animate**.
 5. Keep the tab visible during export, then download the video.
 
@@ -34,11 +34,17 @@ Completed tracks are reused for matching clips and settings. Changing the source
 
 ### 3D characters
 
+Image generation uses the detected pose and foreground silhouette to fit rounded, closed body volumes, then attaches a humanoid skeleton and skin weights. The visible face and clothing are projected from the photo. A tapered neck connects the head and torso. Depth is estimated from local body width; unseen surfaces use sampled clothing, skin and hair colors. The result is a real textured, skinned mesh that can turn, animate and export as GLB, without requiring a separate model file.
+
+This is lightweight geometric reconstruction, not a neural model that invents detailed unseen views. Side and back shapes, hair, hands and clothing volume are approximations. Loose clothes, crossed limbs, profiles, unusual anatomy and cropped bodies can produce poor fits. Images without a reliable full-body pose or foreground mask are rejected. Review the generated character before animating it; an authored GLB/VRM remains the best option for detailed geometry.
+
+Generation reuses the bundled pose model, bounds the texture to 2048 × 1024 pixels or less, and runs entirely in the browser. It does not download a large reconstruction model or send the image to a server. GLB export saves the character in its source rest pose and restores the current preview afterward; imported VRM materials are converted to portable standard materials when exported as GLB.
+
 The 3D mode loads an actual skinned mesh with its skeleton, materials and textures. VRM humanoid metadata and common humanoid GLB bone names are mapped to the motion solver. Export an embedded, uncompressed binary GLB/VRM with its textures included; external file references are rejected. Non-humanoid meshes and incomplete skeletons return an explanation instead of being treated as a flat image.
 
 MediaPipe's 33 world landmarks are retained separately from image coordinates. The solver uses them to estimate body orientation and limb directions, then rotates the character's bones relative to its rest pose. Bone lengths and scales remain unchanged, so the character keeps its own proportions. Motion is prepared once and sampled deterministically for playback, scrubbing and export. Neck and head motion use the character's existing mesh and skeleton.
 
-These are estimated 3D poses from a single camera. Hidden joints, full turns and fast motion can still be ambiguous. Hip-centered landmarks do not provide measured global camera-space translation; root movement is an estimate from the reference image. This is not multi-camera motion capture, automatic facial animation, or a photo-to-3D generator. Use a rigged asset for a complete side and back view.
+These are estimated 3D poses from a single camera. Hidden joints, full turns and fast motion can still be ambiguous. Hip-centered landmarks do not provide measured global camera-space translation; root movement is an estimate from the reference image. This is not multi-camera motion capture or automatic facial animation.
 
 ### Images
 
@@ -48,7 +54,7 @@ The head and neck are fitted once from the source face landmarks and foreground 
 
 ## Limits
 
-Image mode moves sections of the original image. It cannot draw unseen body parts or change facial expressions. Large turns, overlapping limbs and fast movement can cause stretching or visible seams. Use 3D mode with a rigged model when a complete surface is needed for turns.
+The outer Image mode moves sections of the original image. It cannot draw unseen body parts or change facial expressions. Large turns, overlapping limbs and fast movement can cause stretching or visible seams. The 3D mode has complete surfaces for turns, but characters generated from photos have estimated depth and hidden colors rather than recovered detail.
 
 The **Reference video** background keeps the original video, including its person, visible behind the character.
 
@@ -64,7 +70,7 @@ Additional video decoding uses [FFmpeg.wasm](https://github.com/ffmpegwasm/ffmpe
 
 ## Optimization direction
 
-Keep reconstruction separate from animation: create or import a character once, cache its geometry and textures, and reuse it across clips. Track at analysis resolution, reuse completed tracks, precompute motion, and use GPU skinning for display. Future reconstruction models need measured browser memory, speed and visual-quality benchmarks before adding them to the app. Quantization, smaller models, cached multi-view references and WebGPU are candidates to evaluate, not implemented photo reconstruction features.
+Keep reconstruction separate from animation: create or import a character once, cache its geometry and textures, and reuse it across clips. Track at analysis resolution, reuse completed tracks, precompute motion, and use GPU skinning for display. Future learned reconstruction models need measured browser memory, speed and visual-quality benchmarks before adding them to the app. Quantization, smaller models, cached multi-view references and WebGPU are candidates to evaluate beyond the current geometric image generator.
 
 Cloud resources can help develop the local engine without becoming a runtime requirement:
 

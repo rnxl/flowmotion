@@ -20,7 +20,7 @@ function updateReadiness(){
   avatarStudio?.setBusy(state.working);
   $('#generate-button').disabled=!ready;
   $('#generate-button span').textContent=state.working?'Processing…':'Animate';
-  $('#generate-hint').textContent=state.working?'Keep this tab open during export.':loadingCharacter?(avatarMode?'Loading the character’s skeleton…':'Finding the character’s joints…'):state.pendingFiles?'Reading your file…':!characterReady&&!state.video?'Add both files to continue.':!characterReady?(avatarMode?'Add a rigged GLB or VRM character to continue.':'Add a character image to continue.'):!state.video?'Add a motion reference to continue.':!avatarMode&&!state.rig?'Adjust the character joints before animating.':'Ready to animate.';
+  $('#generate-hint').textContent=state.working?'Keep this tab open during export.':loadingCharacter?(avatarMode?'Preparing your 3D character…':'Finding the character’s joints…'):state.pendingFiles?'Reading your file…':!characterReady&&!state.video?'Add both files to continue.':!characterReady?(avatarMode?'Add a full-body photo or a rigged model to continue.':'Add a character image to continue.'):!state.video?'Add a motion reference to continue.':!avatarMode&&!state.rig?'Adjust the character joints before animating.':'Ready to animate.';
   $('#adjust-rig').disabled=!state.image||state.working||state.rigging||Boolean(state.pendingFiles);
   $('#detect-rig').hidden=!state.image;
   $('#detect-rig').disabled=state.working||state.rigging||Boolean(state.pendingFiles);
@@ -200,5 +200,10 @@ $$('.nav-item').forEach(button=>button.addEventListener('click',()=>showView(but
 window.addEventListener('hashchange',()=>showView(location.hash.slice(1),false));
 window.addEventListener('beforeunload',event=>{if(state.working){event.preventDefault();event.returnValue='';}});
 document.addEventListener('dragover',event=>{if(event.dataTransfer?.types.includes('Files'))event.preventDefault();});document.addEventListener('drop',event=>{if(event.dataTransfer?.types.includes('Files'))event.preventDefault();});
-avatarStudio=createAvatarStudio({engine,onChange:()=>{setFormError();resetStage();updateReadiness();},onError:message=>setFormError(message?.message||String(message)),onProgress:updateProgress});
+function detectAvatarImage(image,options={}){
+  const task=state.rigQueue.catch(()=>{}).then(()=>{options.signal?.throwIfAborted();return engine.rigImage(image,options);});
+  state.rigQueue=task;
+  return task;
+}
+avatarStudio=createAvatarStudio({engine,detectImage:detectAvatarImage,onChange:change=>{setFormError();if(change.outputChanged!==false)resetStage();updateReadiness();},onError:message=>setFormError(message?.message||String(message)),onProgress:updateProgress});
 $('#engine-status-text').textContent='Runs locally';$('#engine-status .status-dot').className='status-dot ready';wireUpload('image');wireUpload('video');showView(location.hash.slice(1)||'studio',false);updateReadiness();loadJobs();

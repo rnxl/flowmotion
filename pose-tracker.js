@@ -1,5 +1,5 @@
 /** Main-thread media decoding and background MediaPipe inference. */
-import { alignedInferenceSize } from './pose-quality.js';
+import { capturePoseFrame as bitmapFor, poseSourceSize as imageSize } from './pose-frame.js';
 import { PoseWorkerClient } from './pose-worker-client.js';
 
 const abortError = () => new DOMException('Motion tracking was cancelled.', 'AbortError');
@@ -19,25 +19,6 @@ function waitForMedia(media, events, ready, signal, message, timeout = 15000) {
     timer = setTimeout(() => finish(new Error(message)), timeout);
     if (signal?.aborted) onAbort(); else onReady();
   });
-}
-
-function imageSize(image) {
-  const width = image.naturalWidth || image.videoWidth || image.width;
-  const height = image.naturalHeight || image.videoHeight || image.height;
-  if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)) throw new Error('This file has no readable image dimensions.');
-  return { width, height };
-}
-
-async function bitmapFor(source, maxEdge) {
-  const original = imageSize(source), scale = Math.min(1, maxEdge / Math.max(original.width, original.height));
-  const size = alignedInferenceSize(original.width * scale, original.height * scale);
-  let image;
-  if (typeof createImageBitmap === 'function') image = await createImageBitmap(source, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: 'medium' });
-  else {
-    image = document.createElement('canvas'); image.width = size.width; image.height = size.height;
-    image.getContext('2d').drawImage(source, 0, 0, size.width, size.height);
-  }
-  return { image, size };
 }
 
 async function seekVideo(video, time, signal) {
@@ -135,7 +116,7 @@ export async function createPoseTracker({ onProgress, signal, preferGPU = true }
         const active = await initialize(operation.signal, progress);
         if (image?.tagName === 'IMG' && !image.complete) await waitForMedia(image, ['load'], () => image.complete && image.naturalWidth > 0, operation.signal, 'The character image could not be loaded.');
         const originalSize = imageSize(image);
-        const frame = await bitmapFor(image, 1600); bitmap = frame.image; check(operation.signal);
+        const frame = await bitmapFor(image, 1600, { signal:operation.signal }); bitmap = frame.image; check(operation.signal);
         const result = await active.call('rig', { image: bitmap, size: originalSize }, { signal: operation.signal, onProgress: progress, transfer: [bitmap] });
         check(operation.signal);
         result.quality = { ...result.quality, ...active.info, delegate: active.info.imageDelegate, processingWidth: frame.size.width, processingHeight: frame.size.height };
@@ -145,7 +126,7 @@ export async function createPoseTracker({ onProgress, signal, preferGPU = true }
     },
 
     async traceVideo(video, { duration = 5, fps = 12, onProgress: progress = onProgress, signal: operationSignal } = {}) {
-      const operation = enter(operationSignal); let originalTime, active, started = false;
+      const operation = enter(operationSignal); let originalTime, active, started = false, captureCanvas;
       try {
         if (!(Number.isFinite(duration) && duration > 0)) throw new Error('Choose a positive clip duration.');
         if (!(Number.isFinite(fps) && fps > 0 && fps <= 60)) throw new Error('Tracking frame rate must be between 1 and 60.');
@@ -161,7 +142,7 @@ export async function createPoseTracker({ onProgress, signal, preferGPU = true }
           check(operation.signal);
           const time = Math.min(index / fps, Math.max(0, video.duration - .001));
           await seekVideo(video, time, operation.signal);
-          const frame = await bitmapFor(video, 960); processingSize = frame.size;
+          const frame = await bitmapFor(video, 960, { signal:operation.signal, canvas:captureCanvas }); processingSize = frame.size; captureCanvas = frame.canvas;
           let pose;
           try { check(operation.signal); pose = await active.call('video-frame', { image: frame.image, time }, { signal: operation.signal, transfer: [frame.image] }); }
           finally { frame.image.close?.(); }
@@ -184,6 +165,7 @@ export async function createPoseTracker({ onProgress, signal, preferGPU = true }
         let cleanupError;
         if (started && active && !active.closed) { try { await active.call('video-end', {}, { signal: operation.signal }); } catch (error) { handleFailure(error); cleanupError = error; } }
         if (originalTime !== undefined && video.readyState >= 1) { try { video.currentTime = originalTime; } catch { /* The caller may have unloaded the clip. */ } }
+        if (captureCanvas) { captureCanvas.width=0; captureCanvas.height=0; }
         operation.finish();
         if (cleanupError) throw cleanupError;
       }
