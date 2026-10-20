@@ -1,0 +1,18 @@
+{
+  "version": "3.5.5",
+  "modifications": "Bare three imports rewritten to relative local module URLs; no other source changes.",
+  "files": [
+    {
+      "file": "three-vrm.module.min.js",
+      "url": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.5.5/lib/three-vrm.module.min.js",
+      "originalSHA256": "99f943e956e52dbf52bbe418899e8a8ae5e35f5c79a94ab8e404926afc620bf2",
+      "sha256": "a2a12a8887f274b49eaa8f4bceb2bf96abb524f68145c49c9b668b34c669b1a7"
+    },
+    {
+      "file": "LICENSE",
+      "url": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.5.5/LICENSE",
+      "originalSHA256": "279ec82987aec7e72ecb9850bb704a87e352d577bc7581454c30f3551a88ea92",
+      "sha256": "279ec82987aec7e72ecb9850bb704a87e352d577bc7581454c30f3551a88ea92"
+    }
+  ]
+}
